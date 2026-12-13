@@ -1,4 +1,3 @@
-import * as XLSX from 'xlsx';
 import {
   clearWorkspaceSheetsAccessToken,
   loadPublicAnalyticsConfig,
@@ -789,54 +788,36 @@ export type SheetTabKey = (typeof SHEET_TABS_ORDER)[number];
 
 export function getGoogleSheetsDownloadUrls(spreadsheetId: string): {
   editUrl: string;
-  xlsxUrl: string;
+  copyUrl: string;
   csvUrl: string;
 } {
   const cleanId = spreadsheetId.replace(/[^a-zA-Z0-9_-]/g, '');
   return {
     editUrl: `https://docs.google.com/spreadsheets/d/${cleanId}/edit`,
-    xlsxUrl: `https://docs.google.com/spreadsheets/d/${cleanId}/export?format=xlsx`,
+    copyUrl: `https://docs.google.com/spreadsheets/d/${cleanId}/copy`,
     csvUrl: `https://docs.google.com/spreadsheets/d/${cleanId}/export?format=csv`,
   };
 }
 
-export function downloadAnalyticsWorkbookXlsx(
+export function buildGoogleSheetsTsvForTab(
   events: AnonStatsEventRecord[],
-  filenamePrefix = 'Buddy_Heal_Jai_Analytics'
-): number {
+  sheetKey: SheetTabKey
+): { tsv: string; rowCount: number } {
   const built = buildFiveSheetValuesFromAnonEvents(events);
-  const wb = XLSX.utils.book_new();
-
-  const sheetPairs: { name: SheetTabKey; rows: SheetCell[][] }[] = [
-    { name: 'Daily_Summary', rows: built.summaryRows },
-    { name: 'Visitor_Stats', rows: built.visitorRows },
-    { name: 'User_Stats', rows: built.userRows },
-    { name: 'Activity_Stats', rows: built.activityRows },
-    { name: 'Game_Stats', rows: built.gameRows },
-  ];
-
-  for (const pair of sheetPairs) {
-    const ws = XLSX.utils.aoa_to_sheet(pair.rows);
-    const colWidths = (pair.rows[0] || []).map((header, colIdx) => {
-      const maxLen = pair.rows.reduce((acc, row) => {
-        const cellLen = String(row[colIdx] ?? '').length;
-        return Math.max(acc, cellLen);
-      }, String(header ?? '').length);
-      return { wch: Math.min(44, Math.max(12, maxLen + 4)) };
-    });
-    ws['!cols'] = colWidths;
-    XLSX.utils.book_append_sheet(wb, ws, pair.name);
-  }
-
-  const clock = getBangkokClockParts();
-  XLSX.writeFile(wb, `${filenamePrefix}_${clock.dateKey}.xlsx`);
-  return (
-    built.counts.summaryRowCount +
-    built.counts.visitorCount +
-    built.counts.userCount +
-    built.counts.activityRowCount +
-    built.counts.gameRowCount
-  );
+  const rowsByTab: Record<SheetTabKey, SheetCell[][]> = {
+    Daily_Summary: built.summaryRows,
+    Visitor_Stats: built.visitorRows,
+    User_Stats: built.userRows,
+    Activity_Stats: built.activityRows,
+    Game_Stats: built.gameRows,
+  };
+  const rows = rowsByTab[sheetKey] || built.summaryRows;
+  const sanitizeTsvCell = (val: SheetCell): string =>
+    String(val ?? '')
+      .replace(/\t/g, ' ')
+      .replace(/\r?\n/g, ' ');
+  const tsv = rows.map((row) => row.map(sanitizeTsvCell).join('\t')).join('\n');
+  return { tsv, rowCount: Math.max(0, rows.length - 1) };
 }
 
 export function downloadAnalyticsCsv(

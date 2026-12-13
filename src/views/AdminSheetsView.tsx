@@ -38,10 +38,10 @@ import {
 } from '../services/firebase';
 import {
   buildDashboardDataFromAnonEvents,
+  buildGoogleSheetsTsvForTab,
   clearCachedAnalyticsEndpoint,
   createMasterAnalyticsSpreadsheet,
   downloadAnalyticsCsv,
-  downloadAnalyticsWorkbookXlsx,
   extractSpreadsheetIdFromUrl,
   fetchLiveDashboardFromSheets,
   getGoogleSheetsDownloadUrls,
@@ -231,18 +231,18 @@ export function AdminSheetsView({ onExitAdmin, onToast }: AdminSheetsViewProps) 
     void loadCloudSheetState();
   }, [loadCloudSheetState]);
 
-  const handleDownloadXlsx = () => {
-    try {
-      const rows = downloadAnalyticsWorkbookXlsx(recentEvents);
-      onToast('📥', `ดาวน์โหลดไฟล์ Google Sheets / Excel (.xlsx 5 ชีต, ${rows} แถว) แล้ว!`);
-    } catch {
-      onToast('⚠️', 'ไม่สามารถสร้างไฟล์ .xlsx ได้ กรุณาลองดาวน์โหลดแบบ CSV แทนค่ะ');
-    }
+  const handleCopyTabForGoogleSheets = async (tabKey: SheetTabKey) => {
+    const { tsv, rowCount } = buildGoogleSheetsTsvForTab(recentEvents, tabKey);
+    await copyToClipboardSafe(tsv);
+    onToast(
+      '📋',
+      `คัดลอกตาราง ${tabKey} (${rowCount} แถว) แล้ว — กดวาง (Ctrl+V / Cmd+V) ลงใน Google Sheets ได้เลย!`
+    );
   };
 
   const handleDownloadCsv = (tabKey: SheetTabKey) => {
     const rows = downloadAnalyticsCsv(recentEvents, tabKey);
-    onToast('📄', `ดาวน์โหลดไฟล์ ${tabKey}.csv (${rows} แถว) เรียบร้อยแล้ว!`);
+    onToast('📄', `ดาวน์โหลดไฟล์ ${tabKey}.csv (${rows} แถว) สำหรับนำเข้า Google Sheets เรียบร้อยแล้ว!`);
   };
 
   const ensureWorkspaceTokenWithCheck = async (forceRefresh = false): Promise<string> => {
@@ -648,47 +648,83 @@ export function AdminSheetsView({ onExitAdmin, onToast }: AdminSheetsViewProps) 
       </header>
 
       <main className="max-w-6xl w-full mx-auto px-3 sm:px-6 py-5 sm:py-7 space-y-6 flex-1">
-        {/* Shareable Link & Instant Google Sheets Download Hero Card */}
+        {/* Shareable Link & Pure Google Sheets Control Hero Card */}
         <section className="rounded-3xl bg-white p-5 sm:p-6 shadow-soft border border-emerald-200 space-y-4">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="space-y-1 min-w-0">
+            <div className="space-y-1.5 min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-display font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-0.5 rounded-full">
-                  📗 ดาวน์โหลด Google Sheets &amp; Excel ได้จากหน้านี้ทันที
+                  📗 ระบบหลังบ้าน Google Sheets ออนไลน์ (ครบ 5 ชีต)
                 </span>
+                {linkedSheetUrl ? (
+                  <span className="text-[11px] font-display font-bold text-sky-800 bg-sky-50 border border-sky-200 px-2.5 py-0.5 rounded-full">
+                    ✅ เชื่อมต่อ Google Sheets แล้ว
+                  </span>
+                ) : (
+                  <span className="text-[11px] font-display font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full">
+                    ⏳ รอเชื่อมไฟล์ Google Sheets หลัก
+                  </span>
+                )}
+                {validAppsScriptUrl && (
+                  <span className="text-[11px] font-display font-bold text-teal-800 bg-teal-50 border border-teal-200 px-2.5 py-0.5 rounded-full">
+                    ⚡ Auto-Sync Real-time เปิดอยู่
+                  </span>
+                )}
                 <span className="text-xs font-display font-semibold text-ink-muted">
-                  ({recentEvents.length.toLocaleString()} เหตุการณ์ในระบบ • ไม่ระบุตัวตนตาม PDPA)
+                  ({recentEvents.length.toLocaleString()} เหตุการณ์ • ไม่ระบุตัวตนตาม PDPA)
                 </span>
               </div>
               <h2 className="font-display font-bold text-lg sm:text-xl text-ink">
-                ส่งออกและดาวน์โหลดไฟล์สถิติทั้งหมด (ครบ 5 ชีต)
+                ดูสถิติทั้งหมดแบบเรียลไทม์ &amp; จัดการผ่าน Google Sheets เท่านั้น
               </h2>
               <p className="text-xs text-ink-muted leading-relaxed">
-                ใครก็ตามที่ได้รับลิงก์หน้าหลังบ้านนี้ สามารถเข้ามาดูสถิติทุกอย่างแบบเรียลไทม์ และกดดาวน์โหลดไฟล์ตารางสถิติ (เปิดใน Google Sheets หรือ Excel ได้ทันที) โดยไม่ต้องล็อกอิน
+                ใครก็ตามที่มีลิงก์หน้าหลังบ้านนี้ สามารถเข้ามาดูสถิติทุกอย่าง เปิดดูหรือทำสำเนาเข้า Google Sheets ของตัวเอง และคัดลอกหรือนำเข้าข้อมูลลง Google Sheets ได้ทันทีโดยไม่ต้องล็อกอิน
               </p>
             </div>
 
             <div className="flex flex-wrap gap-2.5 shrink-0">
-              <button
-                type="button"
-                onClick={handleDownloadXlsx}
-                className="min-h-[48px] px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-bold text-sm shadow-sm inline-flex items-center gap-2 transition"
-              >
-                <Download className="w-4 h-4" />
-                <span>ดาวน์โหลด Google Sheets / Excel (.xlsx 5 ชีต)</span>
-              </button>
-
-              {linkedSheetUrl && (
-                <a
-                  href={linkedSheetUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[48px] px-4 py-2.5 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white font-display font-bold text-xs sm:text-sm shadow-sm inline-flex items-center gap-2 transition"
-                >
-                  <FileSpreadsheet className="w-4 h-4" />
-                  <span>เปิด Google Sheets ออนไลน์</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+              {linkedSheetUrl && linkedSheetDownloadUrls ? (
+                <>
+                  <a
+                    href={linkedSheetDownloadUrls.editUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[48px] px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-bold text-sm shadow-sm inline-flex items-center gap-2 transition"
+                  >
+                    <FileSpreadsheet className="w-4 h-4" />
+                    <span>เปิด Google Sheets ออนไลน์</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                  <a
+                    href={linkedSheetDownloadUrls.copyUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[48px] px-4 py-2.5 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white font-display font-bold text-xs sm:text-sm shadow-sm inline-flex items-center gap-2 transition"
+                  >
+                    <Copy className="w-4 h-4" />
+                    <span>ทำสำเนาเข้า Google Sheets ของฉัน</span>
+                  </a>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminSettings(true)}
+                    className="min-h-[48px] px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-bold text-sm shadow-sm inline-flex items-center gap-2 transition"
+                  >
+                    <FileSpreadsheet className="w-4 h-4" />
+                    <span>สร้าง / เชื่อมไฟล์ Google Sheets (5 ชีต)</span>
+                  </button>
+                  <a
+                    href="https://sheets.new"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[48px] px-4 py-2.5 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white font-display font-bold text-xs sm:text-sm shadow-sm inline-flex items-center gap-2 transition"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    <span>เปิดชีตใหม่ (sheets.new)</span>
+                  </a>
+                </>
               )}
             </div>
           </div>
@@ -697,7 +733,7 @@ export function AdminSheetsView({ onExitAdmin, onToast }: AdminSheetsViewProps) 
           <div className="rounded-2xl bg-sky-50/75 border border-sky-200 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="min-w-0">
               <p className="text-[11px] font-display font-bold text-sky-900">
-                🔗 ลิงก์หน้าหลังบ้านแยก (แชร์ให้ทุกคนที่มีลิงก์เข้าดูสถิติและดาวน์โหลดได้เลย):
+                🔗 ลิงก์หน้าหลังบ้านแยก (แชร์ให้ทุกคนที่มีลิงก์เข้าดูสถิติและใช้งาน Google Sheets ได้เลย):
               </p>
               <p className="text-xs font-mono text-sky-800 truncate select-all mt-0.5">
                 {shareableAdminUrl}
@@ -716,59 +752,79 @@ export function AdminSheetsView({ onExitAdmin, onToast }: AdminSheetsViewProps) 
             </button>
           </div>
 
-          {/* CSV Quick Downloads & Direct Cloud Sheet Export */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-100">
+          {/* Pure Google Sheets Quick Export & Copy Actions */}
+          <div className="space-y-2.5 pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-display font-bold text-emerald-900 mr-1">
+                  📋 คัดลอกตารางไปวางใน Google Sheets (Ctrl+V):
+                </span>
+                {SHEET_TABS_ORDER.map((tab) => (
+                  <button
+                    key={`copy_${tab}`}
+                    type="button"
+                    onClick={() => void handleCopyTabForGoogleSheets(tab)}
+                    title={`คัดลอกชีต ${SHEET_TAB_THAI_LABELS[tab]} เพื่อวางใน Google Sheets`}
+                    className="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 font-display font-semibold text-[11px] inline-flex items-center gap-1 transition"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>{tab}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {linkedSheetDownloadUrls && (
+                  <>
+                    <a
+                      href={linkedSheetDownloadUrls.csvUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 font-display font-semibold text-[11px] inline-flex items-center gap-1 transition"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>ส่งออก CSV จาก Google Sheets</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await copyToClipboardSafe(linkedSheetDownloadUrls.editUrl);
+                        onToast('📋', 'คัดลอกลิงก์ Google Sheets ออนไลน์แล้ว');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-ink border border-slate-200 font-display font-semibold text-[11px] inline-flex items-center gap-1 transition"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>คัดลอกลิงก์ชีต</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowAdminSettings((v) => !v)}
+                  className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-display font-semibold text-[11px] inline-flex items-center gap-1 transition"
+                >
+                  <Settings className="w-3 h-3" />
+                  <span>{showAdminSettings ? 'ซ่อนตั้งค่าเชื่อม Google Sheets' : 'เชื่อม/อัปเดต Google Sheets ออนไลน์'}</span>
+                </button>
+              </div>
+            </div>
+
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-display font-bold text-ink-muted mr-1">
-                ดาวน์โหลดแยกชีต (CSV สำหรับ Google Sheets):
+              <span className="text-[11px] font-display font-semibold text-ink-muted mr-1">
+                📄 หรือส่งออก CSV สำหรับนำเข้า Google Sheets (File &gt; Import):
               </span>
               {SHEET_TABS_ORDER.map((tab) => (
                 <button
-                  key={tab}
+                  key={`csv_${tab}`}
                   type="button"
                   onClick={() => handleDownloadCsv(tab)}
                   title={SHEET_TAB_THAI_LABELS[tab]}
-                  className="px-2.5 py-1.5 rounded-xl bg-slate-50 hover:bg-emerald-50 text-ink hover:text-emerald-800 border border-slate-200 hover:border-emerald-200 font-display font-semibold text-[11px] inline-flex items-center gap-1 transition"
+                  className="px-2.5 py-1 rounded-xl bg-slate-50 hover:bg-sky-50 text-ink hover:text-sky-900 border border-slate-200 hover:border-sky-200 font-display font-semibold text-[11px] inline-flex items-center gap-1 transition"
                 >
                   <Download className="w-3 h-3" />
-                  <span>{tab}</span>
+                  <span>{tab}.csv</span>
                 </button>
               ))}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {linkedSheetDownloadUrls && (
-                <>
-                  <a
-                    href={linkedSheetDownloadUrls.xlsxUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-display font-semibold text-[11px] inline-flex items-center gap-1 transition"
-                  >
-                    <Download className="w-3 h-3" />
-                    <span>โหลดตรงจาก Google Sheets (.xlsx)</span>
-                  </a>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await copyToClipboardSafe(linkedSheetDownloadUrls.editUrl);
-                      onToast('📋', 'คัดลอกลิงก์ Google Sheets ออนไลน์แล้ว');
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-ink border border-slate-200 font-display font-semibold text-[11px] inline-flex items-center gap-1 transition"
-                  >
-                    <Copy className="w-3 h-3" />
-                    <span>คัดลอกลิงก์ชีต</span>
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={() => setShowAdminSettings((v) => !v)}
-                className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-display font-semibold text-[11px] inline-flex items-center gap-1 transition"
-              >
-                <Settings className="w-3 h-3" />
-                <span>{showAdminSettings ? 'ซ่อนตั้งค่าเชื่อม Google Sheets' : 'เชื่อม/อัปเดต Google Sheets ออนไลน์'}</span>
-              </button>
             </div>
           </div>
 
@@ -786,14 +842,37 @@ export function AdminSheetsView({ onExitAdmin, onToast }: AdminSheetsViewProps) 
                   </p>
                 </div>
                 {!isAuthorizedAdmin && (
-                  <button
-                    type="button"
-                    disabled={adminLoginBusy}
-                    onClick={() => void handleAdminGoogleSignIn()}
-                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white hover:bg-sky-50 text-sky-800 border border-sky-200 font-display font-bold text-xs shadow-2xs disabled:opacity-50"
-                  >
-                    {adminLoginBusy ? 'กำลังเข้าสู่ระบบ...' : '🔐 เข้าสู่ระบบบัญชีผู้ดูแล (Google)'}
-                  </button>
+                  <div className="flex flex-col items-end gap-1">
+                    <button
+                      type="button"
+                      disabled={adminLoginBusy}
+                      onClick={() => void handleAdminGoogleSignIn()}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-[#1F1F1F] border border-[#747775]/40 font-display font-semibold text-xs shadow-2xs inline-flex items-center gap-2 transition disabled:opacity-50"
+                    >
+                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                        <path
+                          fill="#4285F4"
+                          d="M23.745 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-8.97Z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                        />
+                        <path
+                          fill="#EA4335"
+                          d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                        />
+                      </svg>
+                      <span>{adminLoginBusy ? 'กำลังเข้าสู่ระบบ...' : 'Sign in with Google'}</span>
+                    </button>
+                    <span className="text-[10px] text-ink-muted">
+                      สำหรับผู้ดูแลระบบเพื่อสร้าง/แก้ไขลิงก์ Google Sheets
+                    </span>
+                  </div>
                 )}
               </div>
 

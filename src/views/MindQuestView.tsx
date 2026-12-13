@@ -395,20 +395,20 @@ export function MindQuestView({
   return (
     <section className="animate-view space-y-6 w-full min-w-0">
       {/* Mind Quest Banner & Overall Progress */}
-      <div className="rounded-3xl bg-gradient-to-br from-[#E0F4FF] via-[#E2F8F0] to-[#FFE8F0] p-5 sm:p-8 shadow-soft border border-white space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 min-w-0">
-          <div className="min-w-0">
-            <span className="text-xs font-display font-bold text-sky-700 bg-white/85 px-3 py-1 rounded-full">
+      <div className="rounded-3xl bg-gradient-to-br from-[#E0F4FF] via-[#E2F8F0] to-[#FFE8F0] p-4 sm:p-8 shadow-soft border border-white space-y-4 w-full min-w-0">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 min-w-0">
+          <div className="min-w-0 flex-1 space-y-1">
+            <span className="inline-block text-xs font-display font-bold text-sky-700 bg-white/85 px-3 py-1 rounded-full">
               MIND QUEST • 21-DAY CHALLENGE
             </span>
-            <h2 className="text-xl sm:text-3xl font-bold text-ink mt-1.5">
+            <h2 className="text-xl sm:text-3xl font-bold text-ink mt-1.5 break-words">
               Mind Quest: ภารกิจ 6 เกมเพื่อสุขภาพจิตนักศึกษาพยาบาล
             </h2>
-            <p className="text-xs sm:text-sm text-ink-muted mt-1">
+            <p className="text-xs sm:text-sm text-ink-muted mt-1 leading-relaxed">
               ระบุระดับความเครียด ช่วงอายุ และวัตถุประสงค์ชัดเจนทั้ง 6 เกม พร้อมระบบติดตามภารกิจ 21 วัน
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={startMission}
@@ -466,15 +466,15 @@ export function MindQuestView({
           )}
         </div>
 
-        <div className="bg-white/85 backdrop-blur-xs rounded-2xl p-4 border border-white space-y-2.5">
+        <div className="bg-white/85 backdrop-blur-xs rounded-2xl p-4 border border-white space-y-2.5 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-display">
-            <span>
+            <span className="min-w-0">
               ภารกิจ Mind Quest วันนี้ (เล่นได้ทุกวัน):{' '}
               <strong className="text-sky-700">{completedGamesCount}</strong> / 6 เกม (
               <span>{mqPercent}%</span>) •{' '}
               <strong className="text-emerald-700">{formatThaiDate(new Date())}</strong>
             </span>
-            <span className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold">
                 รายสัปดาห์: {completedWeeksCount} / 3 สัปดาห์
               </span>
@@ -484,7 +484,7 @@ export function MindQuestView({
               <span>
                 คะแนน: <strong className="text-pink-600">{state.mindQuest.score}</strong>
               </span>
-            </span>
+            </div>
           </div>
           <div className="w-full h-3.5 bg-slate-100 rounded-full overflow-hidden">
             <div
@@ -493,10 +493,10 @@ export function MindQuestView({
             />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted pt-1">
-            <span>
+            <span className="min-w-0">
               🗓️ เงื่อนไขรายสัปดาห์ (<strong>{completedWeeksCount}/3 สัปดาห์</strong>): บังคับเล่นอย่างน้อยสัปดาห์ละ 1 ครั้ง ทั้ง 3 สัปดาห์ (แต่เข้าเล่นได้ทุกวันค่ะ)
             </span>
-            <span className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {[1, 2, 3].map((wk) => {
                 const doneWk = completedWeeks.includes(wk);
                 return (
@@ -514,7 +514,7 @@ export function MindQuestView({
                   </span>
                 );
               })}
-            </span>
+            </div>
           </div>
         </div>
       </div>
@@ -572,7 +572,7 @@ export function MindQuestView({
               className={`bg-white rounded-3xl p-5 shadow-card border-2 space-y-3 min-w-0 ${stg.borderCls}`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className={`text-xs font-display font-bold px-3 py-1 rounded-full ${stg.badgeCls}`}>
+                <span className={`text-xs font-display font-bold px-3 py-1 rounded-full leading-snug min-w-0 ${stg.badgeCls}`}>
                   {stg.badge}
                 </span>
                 <span className="text-xl shrink-0">{stg.icon}</span>
@@ -589,12 +589,12 @@ export function MindQuestView({
                       key={meta.gameNum}
                       type="button"
                       onClick={() => openGame(meta.gameNum)}
-                      className={`w-full p-3.5 rounded-2xl border text-left space-y-1.5 transition ${
+                      className={`block w-full min-w-0 p-3.5 rounded-2xl border text-left space-y-1.5 transition ${
                         unlocked ? stg.itemBg : 'border-slate-100 bg-slate-50 opacity-80'
                       } ${activeGame === meta.gameNum ? 'ring-2 ring-sky-400' : ''}`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="font-display font-bold text-xs sm:text-sm text-ink min-w-0">
+                      <div className="flex items-start justify-between gap-2 min-w-0">
+                        <div className="font-display font-bold text-xs sm:text-sm text-ink min-w-0 break-words">
                           {isRec ? '⭐ ' : ''}
                           {meta.title}
                         </div>
@@ -633,45 +633,47 @@ export function MindQuestView({
       {/* Active Mind Quest Game Stage Container */}
       <div
         ref={stageBoxRef}
-        className="bg-white rounded-3xl p-4 sm:p-8 shadow-soft border border-sky-100 space-y-5 min-w-0"
+        className="bg-white rounded-3xl p-4 sm:p-8 shadow-soft border border-sky-100 space-y-5 w-full min-w-0"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-          <div className="min-w-0 space-y-1">
-            <span className="text-xs font-display font-bold text-pink-600 bg-pink-50 px-3 py-1 rounded-full inline-block">
-              {GAME_TITLES[activeGame] || `เกมที่ ${activeGame}`}
-            </span>
-            <p className="text-xs text-ink-muted leading-relaxed">
-              <strong>เหมาะกับ:</strong> {activeGameMeta.suitableTierText} •{' '}
-              <strong>ช่วงอายุ:</strong> {activeGameMeta.targetAge} •{' '}
-              <strong>วัตถุประสงค์:</strong> {activeGameMeta.objective}
-            </p>
+        <div className="space-y-2 border-b border-slate-100 pb-3.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <span className="text-xs font-display font-bold text-pink-600 bg-pink-50 px-3 py-1 rounded-full inline-block leading-snug">
+                {GAME_TITLES[activeGame] || `เกมที่ ${activeGame}`}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openGame(activeGame > 1 ? activeGame - 1 : 1)}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-ink font-display text-xs font-semibold transition"
+              >
+                ⬅️ ย้อนกลับ
+              </button>
+              <button
+                type="button"
+                onClick={() => openGame(activeGame < 6 ? activeGame + 1 : 1)}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-white font-display text-xs font-semibold transition"
+              >
+                เล่นต่อ ➡️
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  challenge21Ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  onToast('📅', `ภารกิจต่อเนื่อง ${completedCount}/21 วัน • เลือกทำวันไหนก่อนหรือกดข้ามวันได้`);
+                }}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 font-display text-xs font-semibold transition"
+              >
+                🏆 ชาเลนจ์ 21 วัน
+              </button>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => openGame(activeGame > 1 ? activeGame - 1 : 1)}
-              className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-ink font-display text-xs font-semibold transition"
-            >
-              ⬅️ ย้อนกลับ
-            </button>
-            <button
-              type="button"
-              onClick={() => openGame(activeGame < 6 ? activeGame + 1 : 1)}
-              className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-white font-display text-xs font-semibold transition"
-            >
-              เล่นต่อ ➡️
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                challenge21Ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                onToast('📅', `ภารกิจต่อเนื่อง ${completedCount}/21 วัน • เลือกทำวันไหนก่อนหรือกดข้ามวันได้`);
-              }}
-              className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 font-display text-xs font-semibold transition"
-            >
-              🏆 ชาเลนจ์ 21 วัน
-            </button>
-          </div>
+          <p className="text-xs text-ink-muted leading-relaxed">
+            <strong>เหมาะกับ:</strong> {activeGameMeta.suitableTierText} •{' '}
+            <strong>ช่วงอายุ:</strong> {activeGameMeta.targetAge} •{' '}
+            <strong>วัตถุประสงค์:</strong> {activeGameMeta.objective}
+          </p>
         </div>
 
         {/* Game 1 */}
@@ -776,7 +778,7 @@ export function MindQuestView({
                 </div>
               </div>
             </div>
-            <p className="text-xs sm:text-sm font-display font-semibold text-sky-800 bg-sky-50 border border-sky-200 rounded-2xl px-4 py-2 inline-block">
+            <p className="text-xs sm:text-sm font-display font-semibold text-sky-800 bg-sky-50 border border-sky-200 rounded-2xl px-4 py-2 inline-block max-w-full">
               {puthoPrompt}
             </p>
             <p className="text-sm font-display">
@@ -1098,8 +1100,8 @@ export function MindQuestView({
               🌟 เกมที่ 6: เติมพลังใจให้ตัวเอง (~3 นาที)
             </h3>
             <p className="text-sm text-ink-muted">{mq6Prompt}</p>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="rounded-2xl bg-pastelCream/70 p-4 border border-amber-100 space-y-2">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
+              <div className="rounded-2xl bg-pastelCream/70 p-4 border border-amber-100 space-y-2 min-w-0">
                 <label htmlFor="mq6ProudInput" className="block font-display font-bold text-sm text-ink">
                   1. ระบุสิ่งหนึ่งที่ตนเองภูมิใจในวันนี้หรือที่ผ่านมา
                 </label>
@@ -1109,10 +1111,10 @@ export function MindQuestView({
                   value={proudText}
                   onChange={(e) => setProudText(e.target.value)}
                   placeholder="เช่น ดูแลผู้ป่วยด้วยความอ่อนโยน หรือ อ่านหนังสือจบตามเป้า..."
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-pink-300"
+                  className="w-full max-w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-pink-300"
                 />
               </div>
-              <div className="rounded-2xl bg-pink-50/50 p-4 border border-pink-100 space-y-2">
+              <div className="rounded-2xl bg-pink-50/50 p-4 border border-pink-100 space-y-2 min-w-0">
                 <label htmlFor="mq6SelfCareSelect" className="block font-display font-bold text-sm text-ink">
                   2. เลือกวิธีดูแลตนเองที่ต้องการนำไปปฏิบัติ
                 </label>
@@ -1120,7 +1122,7 @@ export function MindQuestView({
                   id="mq6SelfCareSelect"
                   value={selfCare}
                   onChange={(e) => setSelfCare(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-pink-300"
+                  className="w-full max-w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-pink-300"
                 >
                   <option value="เข้านอนเร็วขึ้นและปิดหน้าจอก่อนนอน 30 นาที">
                     💤 เข้านอนเร็วขึ้นและปิดหน้าจอก่อนนอน 30 นาที
@@ -1175,10 +1177,10 @@ export function MindQuestView({
       {/* 21-Day Challenge Tracker & Monthly Reset */}
       <div
         ref={challenge21Ref}
-        className="rounded-3xl bg-gradient-to-br from-[#FFF6E5] via-[#FFE8F0] to-[#E0F4FF] p-4 sm:p-8 shadow-soft border-2 border-amber-200 space-y-5 min-w-0"
+        className="rounded-3xl bg-gradient-to-br from-[#FFF6E5] via-[#FFE8F0] to-[#E0F4FF] p-4 sm:p-8 shadow-soft border-2 border-amber-200 space-y-5 w-full min-w-0"
       >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="min-w-0">
+        <div className="space-y-3 min-w-0">
+          <div className="min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-display font-bold text-amber-800 bg-white/85 px-3 py-1 rounded-full">
                 21-DAY CHALLENGE • {completedWeeksCount}/3 สัปดาห์ • {completedCount}/21 วัน
@@ -1187,7 +1189,7 @@ export function MindQuestView({
                 {doneToday ? '✅ วันนี้เช็กอินแล้ว 1 วัน' : '✨ วันนี้ยังไม่บันทึก (บันทึกได้วันละ 1 วัน)'}
               </span>
             </div>
-            <h3 className="font-display font-bold text-xl sm:text-2xl text-ink mt-1.5">
+            <h3 className="font-display font-bold text-xl sm:text-2xl text-ink">
               📅 ภารกิจดูแลใจต่อเนื่อง 21 วัน (เดินตามวันจริง)
             </h3>
             <p className="text-xs sm:text-sm text-ink-muted leading-relaxed">
@@ -1195,7 +1197,7 @@ export function MindQuestView({
               สามารถเล่น Mind Quest ได้ทุกวันโดยบังคับครบอย่างน้อยสัปดาห์ละ 1 ครั้ง รวม <strong>3 สัปดาห์ (0/3)</strong> จึงจะจบสมบูรณ์ค่ะ
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 pt-0.5 min-w-0">
             <button
               type="button"
               onClick={() => onComplete21Day(selectedDay)}
@@ -1233,7 +1235,7 @@ export function MindQuestView({
 
         {showMonthlyResetConfirm && (
           <div className="rounded-2xl bg-white border-2 border-rose-300 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="text-xs sm:text-sm text-ink space-y-0.5">
+            <div className="text-xs sm:text-sm text-ink space-y-0.5 min-w-0">
               <p className="font-display font-bold text-rose-800">
                 ยืนยันการรีเซ็ตชาเลนจ์ 21 วัน &amp; Mind Quest รายสัปดาห์สำหรับเดือนใหม่?
               </p>
@@ -1241,7 +1243,7 @@ export function MindQuestView({
                 ตัวนับรายสัปดาห์ (0/3) และชาเลนจ์ 21 วัน (0/21) จะเริ่มนับวันที่ 1 จากวันนี้อีกครั้ง (คะแนนพลังใจรวมยังอยู่ครบค่ะ)
               </p>
             </div>
-            <div className="flex flex-wrap gap-2 shrink-0">
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -1264,12 +1266,12 @@ export function MindQuestView({
         )}
 
         {/* Selected Day Control Strip & Legend */}
-        <div className="bg-white/90 rounded-2xl p-3.5 border border-amber-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs font-display">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="bg-white/90 rounded-2xl p-3.5 border border-amber-100 flex flex-col md:flex-row md:items-center justify-between gap-2 text-xs font-display min-w-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span className="px-2.5 py-1 rounded-full bg-pink-100 text-pink-800 font-bold">
               กำลังเลือก: วันที่ {selectedDay}
             </span>
-            <span className="text-ink-muted">
+            <span className="text-ink-muted min-w-0">
               {selectedDayInfo?.status === 'completed'
                 ? `สถานะ: ทำสำเร็จแล้ว (${formatThaiDateFromKey(selectedDayInfo.dateKey)})`
                 : selectedDayInfo?.status === 'skipped'
@@ -1296,8 +1298,8 @@ export function MindQuestView({
         </div>
 
         {/* Progress Bar: 0/3 Weekly & 0/21 Days */}
-        <div className="bg-white/85 rounded-2xl p-4 border border-white space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-display">
+        <div className="bg-white/85 rounded-2xl p-4 border border-white space-y-2.5 min-w-0">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs sm:text-sm font-display">
             <span>
               Mind Quest รายสัปดาห์:{' '}
               <strong className="text-sky-700">{completedWeeksCount} / 3 สัปดาห์</strong>
@@ -1338,21 +1340,21 @@ export function MindQuestView({
                 onClick={() => onSelect21Day(day)}
                 className={
                   isDone
-                    ? `rounded-xl p-1 sm:p-2 text-center border bg-gradient-to-br from-[#FF8FB1] to-[#60B5FF] text-white border-white shadow-2xs transition cursor-pointer min-w-0 ${ringClass}`
+                    ? `flex flex-col items-center justify-center w-full rounded-xl p-1 sm:p-2 text-center border bg-gradient-to-br from-[#FF8FB1] to-[#60B5FF] text-white border-white shadow-2xs transition cursor-pointer min-w-0 ${ringClass}`
                     : isSkipped
-                      ? `rounded-xl p-1 sm:p-2 text-center border border-amber-300 bg-amber-100/90 text-amber-900 transition cursor-pointer min-w-0 ${ringClass}`
+                      ? `flex flex-col items-center justify-center w-full rounded-xl p-1 sm:p-2 text-center border border-amber-300 bg-amber-100/90 text-amber-900 transition cursor-pointer min-w-0 ${ringClass}`
                       : isLockedFuture
-                        ? `rounded-xl p-1 sm:p-2 text-center border bg-slate-100/90 text-slate-400 border-slate-200 cursor-pointer min-w-0 ${ringClass}`
-                        : `rounded-xl p-1 sm:p-2 text-center border bg-white/85 text-ink-muted border-slate-200 hover:border-sky-300 transition cursor-pointer min-w-0 ${ringClass}`
+                        ? `flex flex-col items-center justify-center w-full rounded-xl p-1 sm:p-2 text-center border bg-slate-100/90 text-slate-400 border-slate-200 cursor-pointer min-w-0 ${ringClass}`
+                        : `flex flex-col items-center justify-center w-full rounded-xl p-1 sm:p-2 text-center border bg-white/85 text-ink-muted border-slate-200 hover:border-sky-300 transition cursor-pointer min-w-0 ${ringClass}`
                 }
               >
-                <div className="font-display font-bold text-[10px] sm:text-xs truncate">
+                <div className="font-display font-bold text-[10px] sm:text-xs truncate w-full">
                   {day}
                 </div>
-                <div className="text-xs sm:text-sm mt-0.5">
+                <div className="text-xs sm:text-sm mt-0.5 leading-none">
                   {isDone ? '💖' : isSkipped ? '⏭️' : isLockedFuture ? '🔒' : '⬜'}
                 </div>
-                <div className="text-[9px] font-display font-bold truncate hidden xs:block">
+                <div className="text-[9px] font-display font-bold truncate w-full hidden sm:block mt-0.5">
                   {isDone ? 'สำเร็จ' : isSkipped ? 'ข้าม' : isLockedFuture ? 'รอวัน' : 'รอทำ'}
                 </div>
               </button>
