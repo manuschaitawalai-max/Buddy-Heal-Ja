@@ -1,0 +1,1594 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import type { User as FirebaseUser } from 'firebase/auth';
+import {
+  Activity,
+  BarChart3,
+  CheckCircle2,
+  Copy,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
+  Gamepad2,
+  Globe,
+  Home,
+  LogOut,
+  RefreshCw,
+  Settings,
+  Share2,
+  Smartphone,
+  Sparkles,
+  Users,
+} from 'lucide-react';
+import {
+  auth,
+  authorizeWorkspaceSheetsAccess,
+  checkIsAuthorizedAdmin,
+  clearWorkspaceSheetsAccessToken,
+  getWorkspaceSheetsAccessToken,
+  listRecentAnonStatsEvents,
+  loadPublicAnalyticsConfig,
+  markAnonStatsEventsSynced,
+  PRIMARY_ADMIN_EMAIL,
+  savePublicAnalyticsConfig,
+  signInAdminWithGoogle,
+  signOutFirebase,
+  subscribeAuth,
+  type AnalyticsConfigRecord,
+  type AnonStatsEventRecord,
+} from '../services/firebase';
+import {
+  buildDashboardDataFromAnonEvents,
+  clearCachedAnalyticsEndpoint,
+  createMasterAnalyticsSpreadsheet,
+  downloadAnalyticsCsv,
+  downloadAnalyticsWorkbookXlsx,
+  extractSpreadsheetIdFromUrl,
+  fetchLiveDashboardFromSheets,
+  getGoogleSheetsDownloadUrls,
+  isSafeGoogleSheetsUrl,
+  isValidAppsScriptUrl,
+  pingAppsScriptConnection,
+  SHEET_TABS_ORDER,
+  syncPendingEventsViaAppsScript,
+  updateExistingAnalyticsSpreadsheet,
+  type LiveSheetsDashboardData,
+  type SheetTabKey,
+} from '../services/googleSheets';
+import { APPS_SCRIPT_ANALYTICS_CODE } from '../utils/appsScriptTemplate';
+import { copyToClipboardSafe } from '../utils/helpers';
+
+interface AdminSheetsViewProps {
+  onExitAdmin: () => void;
+  onToast: (emoji: string, text: string) => void;
+}
+
+type TrendPeriodTab = 'daily' | 'weekly' | 'monthly';
+type DashboardSectionTab = 'overview' | 'trends' | 'activities' | 'games' | 'visitors';
+
+const ACTIVITY_CATEGORY_LABELS: Record<string, string> = {
+  mood_checkin: 'เช็กอินอารมณ์ประจำวัน',
+  healing_activity: 'กิจกรรมมุมฮีลใจ',
+  challenge_21day: 'บันทึกภารกิจ 21 วัน',
+  weekly_quest: 'Mind Quest รายสัปดาห์',
+  challenge_21_complete: 'สำเร็จภารกิจครบ 21 วัน',
+  pre_test: 'แบบประเมินความเครียด Pre-test',
+  post_test: 'แบบประเมินความเครียด Post-test',
+  research_assessment: 'แบบประเมินงานวิจัย (ชุดที่ 1–3)',
+  journal: 'บันทึกไดอารี่ใจ',
+  affirmation: 'บันทึกการ์ดให้กำลังใจ',
+};
+
+const SHEET_TAB_THAI_LABELS: Record<SheetTabKey, string> = {
+  Daily_Summary: 'สรุปรายวัน/สัปดาห์/เดือน',
+  Visitor_Stats: 'ประวัติการเข้าชม',
+  User_Stats: 'ผู้ใช้งาน (ใหม่/ซ้ำ)',
+  Activity_Stats: 'สถิติกิจกรรมทั้งหมด',
+  Game_Stats: 'สถิติการเล่นเกม',
+};
+
+export function AdminSheetsView({ onExitAdmin, onToast }: AdminSheetsViewProps) {
+  const [fbUser, setFbUser] = useState<FirebaseUser | null>(() => auth.currentUser);
+  const [isAuthorizedAdmin, setIsAuthorizedAdmin] = useState(false);
+
+  // Live Analytics & Google Sheets Config state
+  const [savedConfig, setSavedConfig] = useState<AnalyticsConfigRecord | null>(null);
+  const [recentEvents, setRecentEvents] = useState<AnonStatsEventRecord[]>([]);
+  const [sheetsDashboard, setSheetsDashboard] = useState<LiveSheetsDashboardData | null>(null);
+  const [dataSourceLabel, setDataSourceLabel] = useState<string>('Cloud Database (Real-time)');
+  const [loadingCloudStats, setLoadingCloudStats] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  // View controls
+  const [activeSection, setActiveSection] = useState<DashboardSectionTab>('overview');
+  const [trendPeriod, setTrendPeriod] = useState<TrendPeriodTab>('daily');
+  const [showAdminSettings, setShowAdminSettings] = useState(false);
+
+  // Google Sheets OAuth & Apps Script config controls
+  const [sheetUrlInput, setSheetUrlInput] = useState('');
+  const [appsScriptInput, setAppsScriptInput] = useState('');
+  const [sheetsActionBusy, setSheetsActionBusy] = useState(false);
+  const [sheetsStatusStep, setSheetsStatusStep] = useState<string | null>(null);
+  const [sheetsCardError, setSheetsCardError] = useState<{
+    kind: 'scope' | 'api_disabled' | 'popup' | 'other';
+    message: string;
+  } | null>(null);
+  const [confirmSheetsSyncOpen, setConfirmSheetsSyncOpen] = useState(false);
+  const [lastSheetsSyncInfo, setLastSheetsSyncInfo] = useState<{ rows: number; at: string } | null>(null);
+  const [savingLinkBusy, setSavingLinkBusy] = useState(false);
+  const [savingScriptBusy, setSavingScriptBusy] = useState(false);
+  const [showAppsScriptCode, setShowAppsScriptCode] = useState(false);
+  const [adminLoginBusy, setAdminLoginBusy] = useState(false);
+
+  const shareableAdminUrl = useMemo(() => {
+    if (typeof window === 'undefined') return '/admin.html';
+    const baseUrl = new URL(window.location.href);
+    baseUrl.search = '';
+    baseUrl.hash = '';
+    baseUrl.pathname = baseUrl.pathname
+      .replace(/\/(admin|admin-portal|admin-sheets|admin\.html|index\.html)\/?$/i, '/')
+      .replace(/\/?$/, '/');
+    return new URL('admin.html', baseUrl).toString();
+  }, []);
+
+  const linkedSheetUrl = useMemo(() => {
+    const candidate = savedConfig?.spreadsheetUrl || sheetsDashboard?.spreadsheetUrl || '';
+    return candidate && isSafeGoogleSheetsUrl(candidate) ? candidate : null;
+  }, [savedConfig?.spreadsheetUrl, sheetsDashboard?.spreadsheetUrl]);
+
+  const linkedSheetDownloadUrls = useMemo(() => {
+    if (!linkedSheetUrl) return null;
+    const id = savedConfig?.spreadsheetId || extractSpreadsheetIdFromUrl(linkedSheetUrl);
+    if (!id) return null;
+    return getGoogleSheetsDownloadUrls(id);
+  }, [linkedSheetUrl, savedConfig?.spreadsheetId]);
+
+  const validAppsScriptUrl = useMemo(() => {
+    const candidate = savedConfig?.appsScriptUrl || '';
+    return candidate && isValidAppsScriptUrl(candidate) ? candidate : null;
+  }, [savedConfig?.appsScriptUrl]);
+
+  const pendingEvents = useMemo(
+    () => recentEvents.filter((ev) => !ev.syncedToSheets),
+    [recentEvents]
+  );
+
+  const dashboard = useMemo(() => {
+    const computed = buildDashboardDataFromAnonEvents(
+      recentEvents,
+      linkedSheetUrl || '',
+      savedConfig?.spreadsheetTitle || 'Buddy Heal Jai — Analytics Stats'
+    );
+    if (sheetsDashboard && sheetsDashboard.kpis.totalVisits > computed.kpis.totalVisits) {
+      return {
+        ...computed,
+        ...sheetsDashboard,
+        activityDetails: computed.activityDetails,
+        deviceStats: computed.deviceStats,
+        browserStats: computed.browserStats,
+        moodBreakdown: computed.moodBreakdown,
+        stressTierBreakdown: computed.stressTierBreakdown,
+      };
+    }
+    return computed;
+  }, [recentEvents, linkedSheetUrl, savedConfig?.spreadsheetTitle, sheetsDashboard]);
+
+  useEffect(() => {
+    const unsub = subscribeAuth(async (user) => {
+      setFbUser(user);
+      if (user) {
+        const res = await checkIsAuthorizedAdmin(user).catch(() => ({ isAdmin: false }));
+        setIsAuthorizedAdmin(res.isAdmin);
+      } else {
+        setIsAuthorizedAdmin(false);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  const loadCloudSheetState = useCallback(async () => {
+    setLoadingCloudStats(true);
+    setLoadError(null);
+    try {
+      const [cfg, events] = await Promise.all([
+        loadPublicAnalyticsConfig(),
+        listRecentAnonStatsEvents(2500),
+      ]);
+      setSavedConfig(cfg);
+      setRecentEvents(events);
+      if (cfg?.spreadsheetUrl) {
+        setSheetUrlInput((prev) => prev || cfg.spreadsheetUrl);
+      }
+      if (cfg?.appsScriptUrl) {
+        setAppsScriptInput((prev) => prev || cfg.appsScriptUrl);
+      }
+
+      if (cfg?.appsScriptUrl && isValidAppsScriptUrl(cfg.appsScriptUrl)) {
+        try {
+          const liveSheet = await fetchLiveDashboardFromSheets(cfg.appsScriptUrl);
+          setSheetsDashboard(liveSheet);
+          setDataSourceLabel('Google Sheets + Cloud Database (Synced)');
+        } catch {
+          setSheetsDashboard(null);
+          setDataSourceLabel('Cloud Database (Real-time)');
+        }
+      } else {
+        setSheetsDashboard(null);
+        setDataSourceLabel(
+          cfg?.spreadsheetUrl
+            ? 'Cloud Database + Google Sheets Linked'
+            : 'Cloud Database (Real-time)'
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'ไม่สามารถโหลดสถิติจากระบบฐานข้อมูลได้';
+      setLoadError(msg);
+    } finally {
+      setLoadingCloudStats(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadCloudSheetState();
+  }, [loadCloudSheetState]);
+
+  const handleDownloadXlsx = () => {
+    try {
+      const rows = downloadAnalyticsWorkbookXlsx(recentEvents);
+      onToast('📥', `ดาวน์โหลดไฟล์ Google Sheets / Excel (.xlsx 5 ชีต, ${rows} แถว) แล้ว!`);
+    } catch {
+      onToast('⚠️', 'ไม่สามารถสร้างไฟล์ .xlsx ได้ กรุณาลองดาวน์โหลดแบบ CSV แทนค่ะ');
+    }
+  };
+
+  const handleDownloadCsv = (tabKey: SheetTabKey) => {
+    const rows = downloadAnalyticsCsv(recentEvents, tabKey);
+    onToast('📄', `ดาวน์โหลดไฟล์ ${tabKey}.csv (${rows} แถว) เรียบร้อยแล้ว!`);
+  };
+
+  const ensureWorkspaceTokenWithCheck = async (forceRefresh = false): Promise<string> => {
+    if (forceRefresh) {
+      clearWorkspaceSheetsAccessToken();
+    } else {
+      const existing = getWorkspaceSheetsAccessToken();
+      if (existing) return existing;
+    }
+    const authRes = await authorizeWorkspaceSheetsAccess();
+    const check = await checkIsAuthorizedAdmin(authRes.user);
+    setFbUser(authRes.user);
+    setIsAuthorizedAdmin(check.isAdmin);
+    if (!check.isAdmin) {
+      clearWorkspaceSheetsAccessToken();
+      throw new Error(
+        `บัญชีที่เลือก (${authRes.user.email || 'ไม่ระบุ'}) ไม่มีสิทธิ์แก้ไขลิงก์ระบบ กรุณาเลือกบัญชีผู้ดูแล (${PRIMARY_ADMIN_EMAIL})`
+      );
+    }
+    return authRes.accessToken;
+  };
+
+  const handleAdminGoogleSignIn = async () => {
+    setAdminLoginBusy(true);
+    setSheetsCardError(null);
+    try {
+      const user = await signInAdminWithGoogle();
+      setFbUser(user);
+      const check = await checkIsAuthorizedAdmin(user);
+      setIsAuthorizedAdmin(check.isAdmin);
+      if (check.isAdmin) {
+        onToast('✅', `เข้าสู่ระบบผู้ดูแล (${user.email}) สำเร็จ`);
+      } else {
+        onToast('⚠️', `บัญชี ${user.email || ''} ไม่มีสิทธิ์ผู้ดูแล กรุณาใช้บัญชีผู้ดูแลระบบค่ะ`);
+      }
+    } catch {
+      setSheetsCardError({
+        kind: 'popup',
+        message: 'ไม่สามารถเปิดหน้าต่างเข้าสู่ระบบ Google ได้ กรุณาอนุญาตป๊อปอัปหรือเปิดในแท็บใหม่ค่ะ',
+      });
+    } finally {
+      setAdminLoginBusy(false);
+    }
+  };
+
+  const handleAdminSignOut = async () => {
+    await signOutFirebase();
+    setIsAuthorizedAdmin(false);
+    setSheetsCardError(null);
+    onToast('👋', 'ออกจากระบบผู้ดูแลแล้ว (ยังคงดูสถิติและดาวน์โหลดได้ปกติ)');
+  };
+
+  const handleSheetsActionError = (err: unknown, mode: 'create' | 'update') => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : String(err);
+    const combined = `${code} ${msg}`;
+
+    if (msg === 'MISSING_SHEETS_SCOPE' || msg.includes('MISSING_SHEETS_SCOPE')) {
+      clearWorkspaceSheetsAccessToken();
+      setSheetsCardError({
+        kind: 'scope',
+        message:
+          'ยังไม่ได้ติ๊กถูกอนุญาตสิทธิ์ Google Sheets ในหน้าต่าง Google ค่ะ (กดลองใหม่แล้วติ๊กถูก ✅ ช่องสิทธิ์ Google Sheets / Google Drive ก่อนกด Continue)',
+      });
+      onToast('⚠️', 'กรุณาติ๊กถูกอนุญาตสิทธิ์ Google Sheets ก่อนกด Continue');
+      return;
+    }
+
+    if (msg === 'SHEETS_API_DISABLED' || msg.includes('SHEETS_API_DISABLED')) {
+      setSheetsCardError({
+        kind: 'api_disabled',
+        message:
+          'โปรเจกต์ Google Cloud ยังไม่ได้เปิดใช้งาน Google Sheets API กรุณากดปุ่มเปิดใช้งาน Google Sheets API 1 ครั้งแล้วกลับมากดสร้างใหม่ได้เลยค่ะ',
+      });
+      onToast('⚠️', 'กรุณาเปิดใช้งาน Google Sheets API ก่อนค่ะ');
+      return;
+    }
+
+    if (
+      combined.includes('popup-closed-by-user') ||
+      combined.includes('popup-blocked') ||
+      combined.includes('cancelled-popup-request') ||
+      combined.includes('unauthorized-domain')
+    ) {
+      clearWorkspaceSheetsAccessToken();
+      setSheetsCardError({
+        kind: 'popup',
+        message: combined.includes('unauthorized-domain')
+          ? `โดเมนปัจจุบัน (${typeof window !== 'undefined' ? window.location.hostname : ''}) ยังไม่ได้อนุญาตใน Firebase Auth`
+          : 'หน้าต่างขอสิทธิ์ Google ถูกบล็อกหรือปิดก่อนเสร็จสิ้น กรุณาลองใหม่อีกครั้งค่ะ',
+      });
+      onToast(
+        '⚠️',
+        mode === 'create' ? 'ยังไม่ได้อนุญาตสิทธิ์สร้าง Google Sheets' : 'ยังไม่ได้อนุญาตสิทธิ์อัปเดต Google Sheets'
+      );
+      return;
+    }
+
+    clearWorkspaceSheetsAccessToken();
+    const fallbackText =
+      msg || (mode === 'create' ? 'ไม่สามารถสร้างไฟล์ Google Sheets ได้' : 'อัปเดตข้อมูลเข้า Google Sheets ไม่สำเร็จ');
+    setSheetsCardError({ kind: 'other', message: fallbackText });
+    onToast('⚠️', fallbackText);
+  };
+
+  const handleCreateMasterGoogleSheet = async (forceRefreshToken = false) => {
+    setSheetsActionBusy(true);
+    setSheetsCardError(null);
+    setSheetsStatusStep('กำลังเปิดหน้าต่างยืนยันสิทธิ์บัญชี Google...');
+    try {
+      let token = await ensureWorkspaceTokenWithCheck(forceRefreshToken);
+      setSheetsStatusStep('กำลังดึงสถิติผู้ใช้งานจริงทั้งหมดจากระบบ...');
+      const allEvents = await listRecentAnonStatsEvents(2500).catch(() => recentEvents);
+
+      setSheetsStatusStep('กำลังสร้าง Google Sheets ครบ 5 ชีตลง Google Drive ของคุณ...');
+      let created;
+      try {
+        created = await createMasterAnalyticsSpreadsheet(token, allEvents);
+      } catch (innerErr) {
+        if (innerErr instanceof Error && innerErr.message === 'WORKSPACE_TOKEN_EXPIRED') {
+          setSheetsStatusStep('สิทธิ์หมดอายุ กำลังขอสิทธิ์ Google ใหม่...');
+          token = await ensureWorkspaceTokenWithCheck(true);
+          created = await createMasterAnalyticsSpreadsheet(token, allEvents);
+        } else {
+          throw innerErr;
+        }
+      }
+
+      setSheetsStatusStep('กำลังบันทึกลิงก์ไฟล์ Google Sheets...');
+      await savePublicAnalyticsConfig({
+        appsScriptUrl: savedConfig?.appsScriptUrl || '',
+        spreadsheetId: created.spreadsheetId,
+        spreadsheetUrl: created.spreadsheetUrl,
+        spreadsheetTitle: created.title,
+      });
+      clearCachedAnalyticsEndpoint();
+      setSheetUrlInput(created.spreadsheetUrl);
+
+      if (pendingEvents.length > 0) {
+        await markAnonStatsEventsSynced(pendingEvents.map((e) => e.id));
+      }
+
+      setLastSheetsSyncInfo({
+        rows: created.updatedRows,
+        at: new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }),
+      });
+      onToast('🎉', 'สร้าง Google Sheets (5 ชีต) สำเร็จแล้ว!');
+      await loadCloudSheetState();
+    } catch (err) {
+      handleSheetsActionError(err, 'create');
+    } finally {
+      setSheetsActionBusy(false);
+      setSheetsStatusStep(null);
+    }
+  };
+
+  const executeUpdateExistingGoogleSheet = async () => {
+    setConfirmSheetsSyncOpen(false);
+    setSheetsActionBusy(true);
+    setSheetsCardError(null);
+    setSheetsStatusStep('กำลังตรวจสอบสิทธิ์ Google Sheets...');
+    try {
+      const targetId =
+        savedConfig?.spreadsheetId ||
+        (linkedSheetUrl ? extractSpreadsheetIdFromUrl(linkedSheetUrl) : '');
+      if (!targetId) {
+        throw new Error('ไม่พบรหัสไฟล์ Google Sheets กรุณากดสร้างไฟล์ Google Sheets ใหม่ก่อนค่ะ');
+      }
+
+      let token = await ensureWorkspaceTokenWithCheck();
+      setSheetsStatusStep('กำลังดึงสถิติล่าสุดจากระบบ...');
+      const allEvents = await listRecentAnonStatsEvents(2500).catch(() => recentEvents);
+
+      setSheetsStatusStep('กำลังอัปเดตสถิติทั้ง 5 ชีตเข้า Google Sheets...');
+      let updated;
+      try {
+        updated = await updateExistingAnalyticsSpreadsheet(token, targetId, allEvents);
+      } catch (innerErr) {
+        if (innerErr instanceof Error && innerErr.message === 'WORKSPACE_TOKEN_EXPIRED') {
+          setSheetsStatusStep('สิทธิ์หมดอายุ กำลังขอสิทธิ์ Google ใหม่...');
+          token = await ensureWorkspaceTokenWithCheck(true);
+          updated = await updateExistingAnalyticsSpreadsheet(token, targetId, allEvents);
+        } else {
+          throw innerErr;
+        }
+      }
+
+      await savePublicAnalyticsConfig({
+        appsScriptUrl: savedConfig?.appsScriptUrl || '',
+        spreadsheetId: updated.spreadsheetId,
+        spreadsheetUrl: updated.spreadsheetUrl,
+        spreadsheetTitle: updated.title,
+      });
+      clearCachedAnalyticsEndpoint();
+
+      if (pendingEvents.length > 0) {
+        await markAnonStatsEventsSynced(pendingEvents.map((e) => e.id));
+      }
+
+      setLastSheetsSyncInfo({
+        rows: updated.updatedRows,
+        at: new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }),
+      });
+      onToast('✅', `อัปเดตสถิติล่าสุด (${updated.updatedRows} แถว) เข้า Google Sheets แล้ว!`);
+      await loadCloudSheetState();
+    } catch (err) {
+      handleSheetsActionError(err, 'update');
+    } finally {
+      setSheetsActionBusy(false);
+      setSheetsStatusStep(null);
+    }
+  };
+
+  const handleSaveManualSheetLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanUrl = sheetUrlInput.trim();
+    if (!isSafeGoogleSheetsUrl(cleanUrl)) {
+      setSheetsCardError({
+        kind: 'other',
+        message: 'กรุณาวางลิงก์ Google Sheets ที่ขึ้นต้นด้วย https://docs.google.com/spreadsheets/d/...',
+      });
+      return;
+    }
+    setSavingLinkBusy(true);
+    setSheetsCardError(null);
+    try {
+      if (!isAuthorizedAdmin) {
+        await handleAdminGoogleSignIn();
+      }
+      await savePublicAnalyticsConfig({
+        appsScriptUrl: savedConfig?.appsScriptUrl || '',
+        spreadsheetId: extractSpreadsheetIdFromUrl(cleanUrl),
+        spreadsheetUrl: cleanUrl,
+        spreadsheetTitle: 'Buddy Heal Jai — Analytics Stats (5 Sheets)',
+      });
+      clearCachedAnalyticsEndpoint();
+      onToast('✅', 'เชื่อมลิงก์ Google Sheets แล้ว!');
+      await loadCloudSheetState();
+    } catch (err) {
+      setSheetsCardError({
+        kind: 'other',
+        message: err instanceof Error ? err.message : 'ไม่สามารถบันทึกลิงก์ได้ (ต้องเข้าสู่ระบบบัญชีผู้ดูแล)',
+      });
+    } finally {
+      setSavingLinkBusy(false);
+    }
+  };
+
+  const handleSaveAppsScriptUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanScriptUrl = appsScriptInput.trim();
+    if (!isValidAppsScriptUrl(cleanScriptUrl)) {
+      setSheetsCardError({
+        kind: 'other',
+        message:
+          'URL ของ Google Apps Script ไม่ถูกต้อง ต้องขึ้นต้นด้วย https://script.google.com/macros/s/ และลงท้ายด้วย /exec',
+      });
+      return;
+    }
+    setSavingScriptBusy(true);
+    setSheetsCardError(null);
+    try {
+      const ping = await pingAppsScriptConnection(cleanScriptUrl);
+      if (!isAuthorizedAdmin) {
+        await handleAdminGoogleSignIn();
+      }
+      const nextSheetUrl = ping.spreadsheetUrl || savedConfig?.spreadsheetUrl || '';
+      const nextSheetId =
+        ping.spreadsheetId ||
+        (nextSheetUrl ? extractSpreadsheetIdFromUrl(nextSheetUrl) : savedConfig?.spreadsheetId || '');
+      await savePublicAnalyticsConfig({
+        appsScriptUrl: cleanScriptUrl,
+        spreadsheetId: nextSheetId,
+        spreadsheetUrl: nextSheetUrl,
+        spreadsheetTitle: ping.title || savedConfig?.spreadsheetTitle || 'Buddy Heal Jai Live Analytics',
+      });
+      clearCachedAnalyticsEndpoint();
+      if (pendingEvents.length > 0) {
+        await syncPendingEventsViaAppsScript(cleanScriptUrl, pendingEvents).catch(() => 0);
+      }
+      onToast('🎉', 'เชื่อมต่อ Google Apps Script Auto-Sync สำเร็จแล้ว!');
+      await loadCloudSheetState();
+    } catch (err) {
+      setSheetsCardError({
+        kind: 'other',
+        message: err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อ Google Apps Script ได้',
+      });
+    } finally {
+      setSavingScriptBusy(false);
+    }
+  };
+
+  const handleSyncPendingViaAppsScript = async () => {
+    if (!validAppsScriptUrl) return;
+    setSheetsActionBusy(true);
+    setSheetsStatusStep('กำลังซิงค์สถิติที่รอเข้า Google Sheets ผ่าน Apps Script...');
+    try {
+      const count = await syncPendingEventsViaAppsScript(validAppsScriptUrl, pendingEvents);
+      onToast('✅', `ซิงค์ข้อมูล ${count} รายการเข้า Google Sheets สำเร็จแล้ว!`);
+      await loadCloudSheetState();
+    } catch (err) {
+      setSheetsCardError({
+        kind: 'other',
+        message: err instanceof Error ? err.message : 'ซิงค์ผ่าน Apps Script ไม่สำเร็จ',
+      });
+    } finally {
+      setSheetsActionBusy(false);
+      setSheetsStatusStep(null);
+    }
+  };
+
+  const activeTrends = useMemo(() => {
+    if (trendPeriod === 'weekly') return dashboard.weeklyTrends;
+    if (trendPeriod === 'monthly') return dashboard.monthlyTrends;
+    return dashboard.dailyTrends;
+  }, [dashboard.dailyTrends, dashboard.monthlyTrends, dashboard.weeklyTrends, trendPeriod]);
+
+  const maxTrendVisits = useMemo(
+    () => Math.max(1, ...activeTrends.map((t) => Math.max(t.totalVisits, t.activitiesCount + t.gamesPlayed))),
+    [activeTrends]
+  );
+
+  const stressBreakdown = dashboard.stressTierBreakdown || {
+    preNormal: 0,
+    preModerate: 0,
+    preHigh: 0,
+    postNormal: 0,
+    postModerate: 0,
+    postHigh: 0,
+  };
+  const totalPreStress =
+    stressBreakdown.preNormal + stressBreakdown.preModerate + stressBreakdown.preHigh;
+  const totalPostStress =
+    stressBreakdown.postNormal + stressBreakdown.postModerate + stressBreakdown.postHigh;
+
+  return (
+    <div className="min-h-screen bg-pastel-canvas text-ink flex flex-col">
+      {/* Sticky Header */}
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-sky-100 shadow-xs">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-gradient-to-br from-[#60B5FF] to-[#5CC9A7] text-white shadow-2xs shrink-0">
+                <BarChart3 className="w-4 h-4" />
+              </span>
+              <h1 className="font-display font-bold text-base sm:text-lg text-ink truncate">
+                หลังบ้านสถิติ &amp; Google Sheets — Buddy Heal Jai
+              </h1>
+              <span className="text-[11px] font-display font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                🔓 เปิดดู &amp; ดาวน์โหลดได้ทุกคนที่มีลิงก์
+              </span>
+            </div>
+            <p className="text-[11px] text-ink-muted mt-0.5 truncate">
+              แหล่งข้อมูล: {dataSourceLabel} • อัปเดตล่าสุด {dashboard.generatedAt || '-'} น.
+              {fbUser?.email ? ` • ล็อกอินผู้ดูแล: ${fbUser.email}` : ''}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                await copyToClipboardSafe(shareableAdminUrl);
+                onToast('🔗', 'คัดลอกลิงก์หน้าหลังบ้านแล้ว ส่งให้ใครเปิดดูและดาวน์โหลดได้เลย!');
+              }}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 font-display font-semibold text-xs inline-flex items-center gap-1.5 transition"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>คัดลอกลิงก์หน้าหลังบ้าน</span>
+            </button>
+            <button
+              type="button"
+              disabled={loadingCloudStats}
+              onClick={() => void loadCloudSheetState()}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-display font-semibold text-xs inline-flex items-center gap-1.5 transition disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingCloudStats ? 'animate-spin' : ''}`} />
+              <span>รีเฟรช</span>
+            </button>
+            <button
+              type="button"
+              onClick={onExitAdmin}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-ink font-display font-semibold text-xs inline-flex items-center gap-1.5 transition"
+            >
+              <Home className="w-3.5 h-3.5" />
+              <span>หน้าเว็บหลัก</span>
+            </button>
+            {fbUser && (
+              <button
+                type="button"
+                onClick={() => void handleAdminSignOut()}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-display font-semibold text-xs inline-flex items-center gap-1.5 transition"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>ออก</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-6xl w-full mx-auto px-3 sm:px-6 py-5 sm:py-7 space-y-6 flex-1">
+        {/* Shareable Link & Instant Google Sheets Download Hero Card */}
+        <section className="rounded-3xl bg-white p-5 sm:p-6 shadow-soft border border-emerald-200 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-display font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-0.5 rounded-full">
+                  📗 ดาวน์โหลด Google Sheets &amp; Excel ได้จากหน้านี้ทันที
+                </span>
+                <span className="text-xs font-display font-semibold text-ink-muted">
+                  ({recentEvents.length.toLocaleString()} เหตุการณ์ในระบบ • ไม่ระบุตัวตนตาม PDPA)
+                </span>
+              </div>
+              <h2 className="font-display font-bold text-lg sm:text-xl text-ink">
+                ส่งออกและดาวน์โหลดไฟล์สถิติทั้งหมด (ครบ 5 ชีต)
+              </h2>
+              <p className="text-xs text-ink-muted leading-relaxed">
+                ใครก็ตามที่ได้รับลิงก์หน้าหลังบ้านนี้ สามารถเข้ามาดูสถิติทุกอย่างแบบเรียลไทม์ และกดดาวน์โหลดไฟล์ตารางสถิติ (เปิดใน Google Sheets หรือ Excel ได้ทันที) โดยไม่ต้องล็อกอิน
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleDownloadXlsx}
+                className="min-h-[48px] px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-bold text-sm shadow-sm inline-flex items-center gap-2 transition"
+              >
+                <Download className="w-4 h-4" />
+                <span>ดาวน์โหลด Google Sheets / Excel (.xlsx 5 ชีต)</span>
+              </button>
+
+              {linkedSheetUrl && (
+                <a
+                  href={linkedSheetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[48px] px-4 py-2.5 rounded-2xl bg-sky-600 hover:bg-sky-700 text-white font-display font-bold text-xs sm:text-sm shadow-sm inline-flex items-center gap-2 transition"
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  <span>เปิด Google Sheets ออนไลน์</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+            </div>
+          </div>
+
+          {/* Shareable Link Box */}
+          <div className="rounded-2xl bg-sky-50/75 border border-sky-200 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <p className="text-[11px] font-display font-bold text-sky-900">
+                🔗 ลิงก์หน้าหลังบ้านแยก (แชร์ให้ทุกคนที่มีลิงก์เข้าดูสถิติและดาวน์โหลดได้เลย):
+              </p>
+              <p className="text-xs font-mono text-sky-800 truncate select-all mt-0.5">
+                {shareableAdminUrl}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                await copyToClipboardSafe(shareableAdminUrl);
+                onToast('📋', 'คัดลอกลิงก์หน้าหลังบ้านแล้ว');
+              }}
+              className="shrink-0 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white hover:bg-sky-100 text-sky-800 border border-sky-200 font-display font-semibold text-xs inline-flex items-center gap-1.5 transition"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span>คัดลอกลิงก์</span>
+            </button>
+          </div>
+
+          {/* CSV Quick Downloads & Direct Cloud Sheet Export */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-100">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-display font-bold text-ink-muted mr-1">
+                ดาวน์โหลดแยกชีต (CSV สำหรับ Google Sheets):
+              </span>
+              {SHEET_TABS_ORDER.map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => handleDownloadCsv(tab)}
+                  title={SHEET_TAB_THAI_LABELS[tab]}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-50 hover:bg-emerald-50 text-ink hover:text-emerald-800 border border-slate-200 hover:border-emerald-200 font-display font-semibold text-[11px] inline-flex items-center gap-1 transition"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>{tab}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {linkedSheetDownloadUrls && (
+                <>
+                  <a
+                    href={linkedSheetDownloadUrls.xlsxUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-display font-semibold text-[11px] inline-flex items-center gap-1 transition"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>โหลดตรงจาก Google Sheets (.xlsx)</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await copyToClipboardSafe(linkedSheetDownloadUrls.editUrl);
+                      onToast('📋', 'คัดลอกลิงก์ Google Sheets ออนไลน์แล้ว');
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-ink border border-slate-200 font-display font-semibold text-[11px] inline-flex items-center gap-1 transition"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>คัดลอกลิงก์ชีต</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowAdminSettings((v) => !v)}
+                className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-display font-semibold text-[11px] inline-flex items-center gap-1 transition"
+              >
+                <Settings className="w-3 h-3" />
+                <span>{showAdminSettings ? 'ซ่อนตั้งค่าเชื่อม Google Sheets' : 'เชื่อม/อัปเดต Google Sheets ออนไลน์'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Admin Google Sheets Sync & Auto-Save Drawer */}
+          {showAdminSettings && (
+            <div className="rounded-2xl bg-pastelCream/60 border border-amber-200 p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h3 className="font-display font-bold text-sm sm:text-base text-ink flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-emerald-600" />
+                    <span>เชื่อมต่อและอัปเดตข้อมูลเข้า Google Sheets ออนไลน์ (Google Drive)</span>
+                  </h3>
+                  <p className="text-xs text-ink-muted mt-0.5">
+                    สร้าง/อัปเดตไฟล์ Google Sheets ครบ 5 ชีตบน Google Drive หรือเชื่อม Google Apps Script เพื่อบันทึกสถิติเข้าชีตอัตโนมัติทุกครั้งที่มีคนใช้งาน
+                  </p>
+                </div>
+                {!isAuthorizedAdmin && (
+                  <button
+                    type="button"
+                    disabled={adminLoginBusy}
+                    onClick={() => void handleAdminGoogleSignIn()}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white hover:bg-sky-50 text-sky-800 border border-sky-200 font-display font-bold text-xs shadow-2xs disabled:opacity-50"
+                  >
+                    {adminLoginBusy ? 'กำลังเข้าสู่ระบบ...' : '🔐 เข้าสู่ระบบบัญชีผู้ดูแล (Google)'}
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* Method 1: 1-Click Create/Update Google Sheet via Google OAuth */}
+                <div className="rounded-2xl bg-white border border-emerald-200 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-display font-bold text-xs text-emerald-900">
+                      วิธีที่ 1: สร้างหรืออัปเดตไฟล์ Google Sheets (5 ชีต) ด้วยบัญชี Google
+                    </p>
+                    {linkedSheetUrl && (
+                      <span className="text-[10px] font-display font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                        เชื่อมแล้ว
+                      </span>
+                    )}
+                  </div>
+
+                  {!linkedSheetUrl ? (
+                    <button
+                      type="button"
+                      disabled={sheetsActionBusy}
+                      onClick={() => void handleCreateMasterGoogleSheet(false)}
+                      className="w-full min-h-[44px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-bold text-xs shadow-2xs transition disabled:opacity-60"
+                    >
+                      {sheetsActionBusy ? '⏳ กำลังสร้างไฟล์ Google Sheets...' : '✨ สร้างไฟล์ Google Sheets (5 ชีต) ลง Google Drive'}
+                    </button>
+                  ) : (
+                    <div className="space-y-2">
+                      <p className="text-[11px] text-ink-muted">
+                        ไฟล์: <strong className="text-ink">{savedConfig?.spreadsheetTitle || 'Buddy Heal Jai Analytics'}</strong>
+                        {lastSheetsSyncInfo ? ` • อัปเดตล่าสุด ${lastSheetsSyncInfo.at} น. (${lastSheetsSyncInfo.rows} แถว)` : ''}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={sheetsActionBusy}
+                          onClick={() => setConfirmSheetsSyncOpen(true)}
+                          className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-display font-bold text-xs transition disabled:opacity-50"
+                        >
+                          {sheetsActionBusy ? '⏳ กำลังอัปเดต...' : '🔄 อัปเดตสถิติล่าสุดเข้า Google Sheets'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={sheetsActionBusy}
+                          onClick={() => void handleCreateMasterGoogleSheet(false)}
+                          className="min-h-[40px] px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-display font-semibold text-xs transition disabled:opacity-50"
+                        >
+                          ✨ สร้างไฟล์ใหม่
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 leading-relaxed">
+                        💡 เคล็ดลับ: เปิดไฟล์ Google Sheets แล้วกดปุ่ม <strong>แชร์ (Share)</strong> → เปลี่ยนเป็น <strong>ทุกคนที่มีลิงก์ (Anyone with the link: Viewer)</strong> เพื่อให้ทุกคนที่เข้าหน้าหลังบ้านนี้กดเปิดและโหลดจาก Google Sheets ออนไลน์ได้ทันทีค่ะ
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Manual sheet link input */}
+                  <form onSubmit={handleSaveManualSheetLink} className="space-y-2 pt-2 border-t border-slate-100">
+                    <label className="block text-[11px] font-display font-semibold text-ink-muted">
+                      หรือวางลิงก์ Google Sheets ที่มีอยู่แล้ว:
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="url"
+                        value={sheetUrlInput}
+                        onChange={(e) => setSheetUrlInput(e.target.value)}
+                        placeholder="https://docs.google.com/spreadsheets/d/..."
+                        className="flex-1 min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-ink"
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingLinkBusy}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-display font-bold text-xs shrink-0 disabled:opacity-50"
+                      >
+                        {savingLinkBusy ? 'บันทึก...' : 'บันทึกลิงก์'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+
+                {/* Method 2: Real-time Auto-Sync via Apps Script */}
+                <div className="rounded-2xl bg-white border border-sky-200 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-display font-bold text-xs text-sky-900">
+                      วิธีที่ 2: เก็บลง Google Sheets อัตโนมัติแบบ Real-time (Apps Script)
+                    </p>
+                    {validAppsScriptUrl && (
+                      <span className="text-[10px] font-display font-bold px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
+                        Auto-Sync เปิดอยู่
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-ink-muted leading-relaxed">
+                    เมื่อวาง Web App URL จาก Google Apps Script แล้ว ทุกครั้งที่มีผู้ใช้งานเข้าชม ทำกิจกรรม หรือเล่นเกม ระบบจะส่งข้อมูลไปเก็บไว้ใน Google Sheets ให้อัตโนมัติทันที
+                  </p>
+                  <form onSubmit={handleSaveAppsScriptUrl} className="space-y-2">
+                    <input
+                      type="url"
+                      value={appsScriptInput}
+                      onChange={(e) => setAppsScriptInput(e.target.value)}
+                      placeholder="https://script.google.com/macros/s/.../exec"
+                      className="w-full min-h-[38px] rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs text-ink"
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="submit"
+                        disabled={savingScriptBusy}
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-display font-bold text-xs disabled:opacity-60"
+                      >
+                        {savingScriptBusy ? 'กำลังเชื่อมต่อ...' : 'บันทึก & ทดสอบ Apps Script'}
+                      </button>
+                      {validAppsScriptUrl && pendingEvents.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={sheetsActionBusy}
+                          onClick={() => void handleSyncPendingViaAppsScript()}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-bold text-xs disabled:opacity-50"
+                        >
+                          ซิงค์ที่ค้าง ({pendingEvents.length})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowAppsScriptCode((v) => !v)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-ink font-display font-semibold text-xs"
+                      >
+                        {showAppsScriptCode ? 'ซ่อนโค้ด Apps Script' : 'ดู/คัดลอกโค้ด Apps Script'}
+                      </button>
+                    </div>
+                  </form>
+
+                  {showAppsScriptCode && (
+                    <div className="space-y-2 pt-2 border-t border-slate-100">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-display font-bold text-ink">
+                          นำไปวางใน Extensions &gt; Apps Script แล้ว Deploy เป็น Web App (Anyone)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await copyToClipboardSafe(APPS_SCRIPT_ANALYTICS_CODE);
+                            onToast('📋', 'คัดลอกโค้ด Google Apps Script แล้ว!');
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-sky-100 text-sky-900 font-display font-bold text-[11px]"
+                        >
+                          📋 คัดลอกโค้ดทั้งหมด
+                        </button>
+                      </div>
+                      <pre className="max-h-40 overflow-auto rounded-xl bg-slate-900 text-slate-100 p-3 text-[10px] leading-relaxed">
+                        {APPS_SCRIPT_ANALYTICS_CODE}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {sheetsActionBusy && sheetsStatusStep && (
+                <div className="rounded-xl bg-sky-50 border border-sky-200 px-3.5 py-2.5 text-xs text-sky-900 font-display font-semibold flex items-center gap-2">
+                  <span className="animate-spin inline-block">⏳</span>
+                  <span>{sheetsStatusStep}</span>
+                </div>
+              )}
+
+              {sheetsCardError && (
+                <div className="rounded-xl bg-rose-50 border border-rose-200 p-3.5 space-y-2 text-xs text-rose-900">
+                  <p className="font-display font-bold">⚠️ {sheetsCardError.message}</p>
+                  {sheetsCardError.kind === 'api_disabled' && (
+                    <a
+                      href="https://console.cloud.google.com/apis/library/sheets.googleapis.com"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 text-white font-display font-bold text-xs"
+                    >
+                      🔌 เปิด Google Cloud Console เพื่อเปิดใช้งาน Sheets API
+                    </a>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        {loadError && (
+          <div className="rounded-2xl bg-rose-50 border border-rose-200 p-4 text-xs text-rose-900 flex items-center justify-between gap-3">
+            <span>⚠️ โหลดสถิติบางส่วนไม่สำเร็จ: {loadError}</span>
+            <button
+              type="button"
+              onClick={() => void loadCloudSheetState()}
+              className="px-3 py-1.5 rounded-xl bg-white border border-rose-200 font-display font-bold text-rose-800 shrink-0"
+            >
+              ลองใหม่
+            </button>
+          </div>
+        )}
+
+        {/* Section Tabs */}
+        <nav className="flex flex-wrap gap-2 bg-white/90 p-2 rounded-2xl border border-sky-100 shadow-2xs">
+          {(
+            [
+              { id: 'overview', label: 'ภาพรวมสถิติทั้งหมด', icon: BarChart3 },
+              { id: 'trends', label: 'แนวโน้มรายวัน / สัปดาห์ / เดือน', icon: Activity },
+              { id: 'activities', label: 'กิจกรรม อารมณ์ & แบบประเมิน', icon: CheckCircle2 },
+              { id: 'games', label: 'สถิติการเล่นเกม', icon: Gamepad2 },
+              { id: 'visitors', label: 'ผู้เข้าชม & อุปกรณ์', icon: Users },
+            ] as { id: DashboardSectionTab; label: string; icon: React.ComponentType<{ className?: string }> }[]
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = activeSection === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveSection(tab.id)}
+                className={
+                  active
+                    ? 'px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#60B5FF] to-[#5CC9A7] text-white font-display font-bold text-xs inline-flex items-center gap-1.5 shadow-xs transition'
+                    : 'px-3.5 py-2 rounded-xl bg-transparent hover:bg-sky-50 text-ink-muted hover:text-ink font-display font-semibold text-xs inline-flex items-center gap-1.5 transition'
+                }
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* KPI Cards (Always visible on Overview or top summary) */}
+        <section className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+          <div className="bg-white rounded-3xl p-4 shadow-card border border-sky-100">
+            <p className="text-[11px] font-display font-semibold text-ink-muted">การเข้าชมทั้งหมด</p>
+            <p className="text-2xl font-display font-bold text-sky-600 mt-1">
+              {dashboard.kpis.totalVisits.toLocaleString()}
+            </p>
+            <p className="text-[11px] text-ink-muted mt-1">
+              วันนี้ {dashboard.kpis.todayVisits} • สัปดาห์นี้ {dashboard.kpis.weekVisits}
+            </p>
+          </div>
+
+          <div className="bg-white rounded-3xl p-4 shadow-card border border-emerald-100">
+            <p className="text-[11px] font-display font-semibold text-ink-muted">ผู้ใช้งานไม่ซ้ำคน</p>
+            <p className="text-2xl font-display font-bold text-emerald-600 mt-1">
+              {dashboard.kpis.uniqueUsers.toLocaleString()}
+            </p>
+            <p className="text-[11px] text-ink-muted mt-1">
+              ใหม่ {dashboard.kpis.newUsers} • ซ้ำ {dashboard.kpis.returningUsers}
+            </p>
+          </div>
+
+          <div className="bg-white rounded-3xl p-4 shadow-card border border-pink-100">
+            <p className="text-[11px] font-display font-semibold text-ink-muted">กิจกรรมดูแลใจทั้งหมด</p>
+            <p className="text-2xl font-display font-bold text-pink-500 mt-1">
+              {dashboard.kpis.totalActivities.toLocaleString()}
+            </p>
+            <p className="text-[11px] text-ink-muted mt-1">
+              เดือนนี้เข้าชม {dashboard.kpis.monthVisits} ครั้ง
+            </p>
+          </div>
+
+          <div className="bg-white rounded-3xl p-4 shadow-card border border-amber-100">
+            <p className="text-[11px] font-display font-semibold text-ink-muted">ชาเลนจ์ 21 วัน</p>
+            <p className="text-2xl font-display font-bold text-amber-500 mt-1">
+              {dashboard.kpis.challenge21DailyLogs.toLocaleString()}
+            </p>
+            <p className="text-[11px] text-ink-muted mt-1">
+              ครบ 21 วัน: {dashboard.kpis.challenge21Completions} คน
+            </p>
+          </div>
+
+          <div className="bg-white rounded-3xl p-4 shadow-card border border-purple-100">
+            <p className="text-[11px] font-display font-semibold text-ink-muted">Mind Quest รายสัปดาห์</p>
+            <p className="text-2xl font-display font-bold text-purple-600 mt-1">
+              {dashboard.kpis.weeklyQuestCompletions.toLocaleString()}
+            </p>
+            <p className="text-[11px] text-ink-muted mt-1">
+              ครั้งที่ผ่านภารกิจสัปดาห์
+            </p>
+          </div>
+
+          <div className="bg-white rounded-3xl p-4 shadow-card border border-teal-100">
+            <p className="text-[11px] font-display font-semibold text-ink-muted">การเล่นเกมทั้งหมด</p>
+            <p className="text-2xl font-display font-bold text-teal-600 mt-1">
+              {dashboard.kpis.totalGamePlays.toLocaleString()}
+            </p>
+            <p className="text-[11px] text-ink-muted mt-1">
+              {dashboard.gameStats.length} เกมที่มีการเล่น
+            </p>
+          </div>
+        </section>
+
+        {/* OVERVIEW / TRENDS */}
+        {(activeSection === 'overview' || activeSection === 'trends') && (
+          <section className="bg-white rounded-3xl p-5 sm:p-6 shadow-soft border border-sky-100 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display font-bold text-base sm:text-lg text-ink">
+                  📈 สถิติการเข้าใช้งาน กิจกรรม และการเล่นเกมตามช่วงเวลา
+                </h3>
+                <p className="text-xs text-ink-muted">
+                  แสดงข้อมูลทั้งแบบรายวัน (30 วันล่าสุด), รายสัปดาห์ (12 สัปดาห์ล่าสุด) และรายเดือน (12 เดือนล่าสุด)
+                </p>
+              </div>
+              <div className="inline-flex bg-sky-50 p-1 rounded-2xl border border-sky-100">
+                {(
+                  [
+                    { id: 'daily', label: 'รายวัน' },
+                    { id: 'weekly', label: 'รายสัปดาห์' },
+                    { id: 'monthly', label: 'รายเดือน' },
+                  ] as { id: TrendPeriodTab; label: string }[]
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTrendPeriod(item.id)}
+                    className={
+                      trendPeriod === item.id
+                        ? 'px-3.5 py-1.5 rounded-xl bg-white text-sky-700 font-display font-bold text-xs shadow-2xs transition'
+                        : 'px-3.5 py-1.5 rounded-xl text-ink-muted font-display font-semibold text-xs transition'
+                    }
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {activeTrends.length === 0 ? (
+              <p className="text-xs text-ink-muted py-8 text-center">
+                ยังไม่มีข้อมูลสถิติในช่วงเวลานี้ ระบบจะบันทึกอัตโนมัติทันทีเมื่อมีการเข้าใช้งานค่ะ
+              </p>
+            ) : (
+              <>
+                {/* Visual Bar Chart */}
+                <div className="rounded-2xl bg-slate-50/75 border border-slate-100 p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-4 text-[11px] font-display font-semibold text-ink-muted">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-full bg-sky-500 inline-block" /> การเข้าชม
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-full bg-pink-400 inline-block" /> กิจกรรม
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" /> เล่นเกม
+                    </span>
+                  </div>
+                  <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                    {[...activeTrends].reverse().slice(0, 12).map((row) => (
+                      <div key={row.periodKey} className="grid grid-cols-12 items-center gap-2 text-xs">
+                        <span className="col-span-3 sm:col-span-2 font-display font-semibold text-ink truncate">
+                          {row.periodKey}
+                        </span>
+                        <div className="col-span-9 sm:col-span-10 space-y-1">
+                          <div className="flex items-center gap-2">
+                            <div
+                              className="h-2.5 rounded-full bg-sky-500 transition-all"
+                              style={{
+                                width: `${Math.max(4, Math.round((row.totalVisits / maxTrendVisits) * 100))}%`,
+                              }}
+                            />
+                            <span className="text-[10px] font-display text-ink-muted shrink-0">
+                              ชม {row.totalVisits} • กิจกรรม {row.activitiesCount} • เกม {row.gamesPlayed}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Full Trend Table */}
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-sky-100 bg-sky-50/70 text-sky-900 font-display">
+                        <th className="py-2.5 px-3 rounded-tl-xl">ช่วงเวลา</th>
+                        <th className="py-2.5 px-3 text-right">เข้าชม (ครั้ง)</th>
+                        <th className="py-2.5 px-3 text-right">ผู้ใช้ไม่ซ้ำ</th>
+                        <th className="py-2.5 px-3 text-right">ผู้ใช้ใหม่</th>
+                        <th className="py-2.5 px-3 text-right">กลับมาซ้ำ</th>
+                        <th className="py-2.5 px-3 text-right">กิจกรรม</th>
+                        <th className="py-2.5 px-3 text-right">ครบ 21 วัน</th>
+                        <th className="py-2.5 px-3 text-right rounded-tr-xl">เล่นเกม</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {[...activeTrends].reverse().map((row) => (
+                        <tr key={row.periodKey} className="hover:bg-sky-50/40">
+                          <td className="py-2.5 px-3 font-display font-semibold text-ink">{row.periodKey}</td>
+                          <td className="py-2.5 px-3 text-right font-semibold">{row.totalVisits}</td>
+                          <td className="py-2.5 px-3 text-right">{row.uniqueVisitors}</td>
+                          <td className="py-2.5 px-3 text-right text-emerald-700">{row.newUsers}</td>
+                          <td className="py-2.5 px-3 text-right text-sky-700">{row.returningUsers}</td>
+                          <td className="py-2.5 px-3 text-right text-pink-700 font-semibold">{row.activitiesCount}</td>
+                          <td className="py-2.5 px-3 text-right text-amber-700">{row.challenge21Completions}</td>
+                          <td className="py-2.5 px-3 text-right text-teal-700 font-semibold">{row.gamesPlayed}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </section>
+        )}
+
+        {/* ACTIVITIES, MOODS & STRESS ASSESSMENTS */}
+        {(activeSection === 'overview' || activeSection === 'activities') && (
+          <section className="space-y-5">
+            {/* Pre/Post Stress Tier & Mood Check-in Summaries */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Stress Tier Distribution */}
+              <div className="bg-white rounded-3xl p-5 shadow-card border border-indigo-100 space-y-4">
+                <div>
+                  <h3 className="font-display font-bold text-base text-ink">
+                    🩺 สรุปผลระดับความเครียด T-PSS-10 (ไม่ระบุตัวตน)
+                  </h3>
+                  <p className="text-xs text-ink-muted">
+                    จำนวนครั้งของการประเมิน Pre-test ({totalPreStress} ครั้ง) และ Post-test ({totalPostStress} ครั้ง) แยกตามระดับความเครียด
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="rounded-2xl bg-amber-50/70 border border-amber-200 p-3.5 space-y-2">
+                    <p className="font-display font-bold text-amber-900">1. ก่อนทำกิจกรรม (Pre-test)</p>
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between">
+                        <span className="text-emerald-800">🟢 ความเครียดปกติ</span>
+                        <strong>{stressBreakdown.preNormal} ครั้ง</strong>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-amber-800">🟡 ความเครียดปานกลาง</span>
+                        <strong>{stressBreakdown.preModerate} ครั้ง</strong>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-rose-700">🔴 ความเครียดสูง</span>
+                        <strong>{stressBreakdown.preHigh} ครั้ง</strong>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-3.5 space-y-2">
+                    <p className="font-display font-bold text-emerald-900">2. หลังทำกิจกรรม (Post-test)</p>
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between">
+                        <span className="text-emerald-800">🟢 ความเครียดปกติ</span>
+                        <strong>{stressBreakdown.postNormal} ครั้ง</strong>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-amber-800">🟡 ความเครียดปานกลาง</span>
+                        <strong>{stressBreakdown.postModerate} ครั้ง</strong>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-rose-700">🔴 ความเครียดสูง</span>
+                        <strong>{stressBreakdown.postHigh} ครั้ง</strong>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Mood Check-in Breakdown */}
+              <div className="bg-white rounded-3xl p-5 shadow-card border border-pink-100 space-y-4">
+                <div>
+                  <h3 className="font-display font-bold text-base text-ink">
+                    🌤️ สถิติอารมณ์จากการเช็กอิน (Mood Check-in)
+                  </h3>
+                  <p className="text-xs text-ink-muted">
+                    สัดส่วนอารมณ์ที่นักศึกษาบันทึกเข้ามาในระบบ (ภาพรวมแบบไม่ระบุตัวบุคคล)
+                  </p>
+                </div>
+
+                {!dashboard.moodBreakdown || dashboard.moodBreakdown.length === 0 ? (
+                  <p className="text-xs text-ink-muted py-6 text-center">
+                    ยังไม่มีรายละเอียดอารมณ์รายอารมณ์ (แสดงรวมอยู่ในหมวดเช็กอินอารมณ์ประจำวัน)
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {dashboard.moodBreakdown.map((m) => {
+                      const maxMood = Math.max(1, ...(dashboard.moodBreakdown || []).map((x) => x.count));
+                      return (
+                        <div key={m.label} className="space-y-1 text-xs">
+                          <div className="flex justify-between font-display">
+                            <span className="font-semibold text-ink">{m.label}</span>
+                            <span className="font-bold text-pink-700">{m.count} ครั้ง</span>
+                          </div>
+                          <div className="w-full h-2.5 rounded-full bg-pink-50 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-[#FF8FB1] to-[#60B5FF]"
+                              style={{ width: `${Math.round((m.count / maxMood) * 100)}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Category Summary + Detailed Activity Table */}
+            <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-soft border border-pink-100 space-y-4">
+              <div>
+                <h3 className="font-display font-bold text-base sm:text-lg text-ink">
+                  🧘 สถิติกิจกรรมทุกประเภท (Activity &amp; Wellbeing Breakdown)
+                </h3>
+                <p className="text-xs text-ink-muted">
+                  สรุปจำนวนครั้งของการทำกิจกรรมทุกหมวดหมู่และกิจกรรมย่อยในแอป
+                </p>
+              </div>
+
+              {dashboard.activityByCategory.length === 0 ? (
+                <p className="text-xs text-ink-muted py-6 text-center">ยังไม่มีข้อมูลกิจกรรม</p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {dashboard.activityByCategory.map((cat) => {
+                    const pct = dashboard.kpis.totalActivities
+                      ? Math.round((cat.count / dashboard.kpis.totalActivities) * 100)
+                      : 0;
+                    return (
+                      <div
+                        key={cat.category}
+                        className="rounded-2xl bg-pastelCream/50 border border-amber-100 p-3.5 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-display font-bold text-xs text-ink truncate">
+                            {ACTIVITY_CATEGORY_LABELS[cat.category] || cat.category}
+                          </span>
+                          <span className="text-xs font-display font-bold text-emerald-700 shrink-0">
+                            {cat.count.toLocaleString()} ครั้ง
+                          </span>
+                        </div>
+                        <div className="w-full h-2 rounded-full bg-white overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-[#5CC9A7] to-[#60B5FF]"
+                            style={{ width: `${Math.max(4, pct)}%` }}
+                          />
+                        </div>
+                        <p className="text-[10px] text-ink-muted">
+                          สัดส่วน {pct}% ของกิจกรรมทั้งหมด ({cat.category})
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {dashboard.activityDetails && dashboard.activityDetails.length > 0 && (
+                <div className="overflow-x-auto pt-2">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-pink-100 bg-pink-50/60 text-pink-950 font-display">
+                        <th className="py-2.5 px-3 rounded-tl-xl">ชื่อกิจกรรม / รายการ</th>
+                        <th className="py-2.5 px-3">หมวดหมู่</th>
+                        <th className="py-2.5 px-3 text-right">จำนวนครั้ง</th>
+                        <th className="py-2.5 px-3 text-right rounded-tr-xl">อัปเดตล่าสุด</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {dashboard.activityDetails.map((item, idx) => (
+                        <tr key={`${item.category}_${item.name}_${idx}`} className="hover:bg-pink-50/30">
+                          <td className="py-2.5 px-3 font-display font-semibold text-ink">{item.name}</td>
+                          <td className="py-2.5 px-3 text-ink-muted">
+                            {ACTIVITY_CATEGORY_LABELS[item.category] || item.category}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-bold text-emerald-700">
+                            {item.count.toLocaleString()}
+                          </td>
+                          <td className="py-2.5 px-3 text-right text-ink-muted">{item.lastUpdated || '-'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* GAMES STATS */}
+        {(activeSection === 'overview' || activeSection === 'games') && (
+          <section className="bg-white rounded-3xl p-5 sm:p-6 shadow-soft border border-teal-100 space-y-4">
+            <div>
+              <h3 className="font-display font-bold text-base sm:text-lg text-ink">
+                🎮 สถิติการเล่นเกมผ่อนคลาย &amp; Mind Quest
+              </h3>
+              <p className="text-xs text-ink-muted">
+                จำนวนครั้งการเล่นเกมแต่ละประเภท (รวมทั้งหมด {dashboard.kpis.totalGamePlays.toLocaleString()} ครั้ง)
+              </p>
+            </div>
+
+            {dashboard.gameStats.length === 0 ? (
+              <p className="text-xs text-ink-muted py-6 text-center">ยังไม่มีประวัติการเล่นเกม</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-teal-100 bg-teal-50/70 text-teal-950 font-display">
+                      <th className="py-2.5 px-3 rounded-tl-xl">ชื่อเกม / กิจกรรม</th>
+                      <th className="py-2.5 px-3">ประเภท</th>
+                      <th className="py-2.5 px-3 text-right">จำนวนครั้งที่เล่น</th>
+                      <th className="py-2.5 px-3">สัดส่วนความนิยม</th>
+                      <th className="py-2.5 px-3 text-right rounded-tr-xl">เล่นล่าสุด</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {dashboard.gameStats.map((g) => {
+                      const pct = dashboard.kpis.totalGamePlays
+                        ? Math.round((g.playCount / dashboard.kpis.totalGamePlays) * 100)
+                        : 0;
+                      return (
+                        <tr key={g.gameKey} className="hover:bg-teal-50/30">
+                          <td className="py-2.5 px-3 font-display font-semibold text-ink">{g.gameName}</td>
+                          <td className="py-2.5 px-3">
+                            <span
+                              className={`text-[10px] font-display font-bold px-2 py-0.5 rounded-full ${
+                                g.category === 'Mind Quest'
+                                  ? 'bg-purple-100 text-purple-800'
+                                  : 'bg-sky-100 text-sky-800'
+                              }`}
+                            >
+                              {g.category}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-bold text-teal-700">
+                            {g.playCount.toLocaleString()}
+                          </td>
+                          <td className="py-2.5 px-3 min-w-[140px]">
+                            <div className="flex items-center gap-2">
+                              <div className="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-teal-500"
+                                  style={{ width: `${Math.max(5, pct)}%` }}
+                                />
+                              </div>
+                              <span className="text-[10px] text-ink-muted w-8 text-right">{pct}%</span>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-right text-ink-muted">{g.lastPlayedDate || '-'}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* VISITORS, DEVICES & BROWSERS */}
+        {(activeSection === 'overview' || activeSection === 'visitors') && (
+          <section className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* Device Stats */}
+              <div className="bg-white rounded-3xl p-5 shadow-card border border-sky-100 space-y-3">
+                <h3 className="font-display font-bold text-base text-ink flex items-center gap-2">
+                  <Smartphone className="w-4 h-4 text-sky-600" />
+                  <span>อุปกรณ์ที่ใช้งาน (Devices)</span>
+                </h3>
+                {!dashboard.deviceStats || dashboard.deviceStats.length === 0 ? (
+                  <p className="text-xs text-ink-muted py-4 text-center">ยังไม่มีข้อมูลอุปกรณ์</p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {dashboard.deviceStats.map((d) => {
+                      const pct = dashboard.kpis.totalVisits
+                        ? Math.round((d.count / dashboard.kpis.totalVisits) * 100)
+                        : 0;
+                      return (
+                        <div key={d.label} className="space-y-1 text-xs">
+                          <div className="flex justify-between font-display">
+                            <span className="font-semibold text-ink">{d.label}</span>
+                            <span className="font-bold text-sky-700">
+                              {d.count} ครั้ง ({pct}%)
+                            </span>
+                          </div>
+                          <div className="w-full h-2 rounded-full bg-sky-50 overflow-hidden">
+                            <div className="h-full rounded-full bg-sky-500" style={{ width: `${Math.max(4, pct)}%` }} />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Browser Stats */}
+              <div className="bg-white rounded-3xl p-5 shadow-card border border-emerald-100 space-y-3">
+                <h3 className="font-display font-bold text-base text-ink flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-emerald-600" />
+                  <span>เบราว์เซอร์ที่เข้าใช้งาน (Browsers)</span>
+                </h3>
+                {!dashboard.browserStats || dashboard.browserStats.length === 0 ? (
+                  <p className="text-xs text-ink-muted py-4 text-center">ยังไม่มีข้อมูลเบราว์เซอร์</p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {dashboard.browserStats.map((b) => {
+                      const pct = dashboard.kpis.totalVisits
+                        ? Math.round((b.count / dashboard.kpis.totalVisits) * 100)
+                        : 0;
+                      return (
+                        <div key={b.label} className="space-y-1 text-xs">
+                          <div className="flex justify-between font-display">
+                            <span className="font-semibold text-ink">{b.label}</span>
+                            <span className="font-bold text-emerald-700">
+                              {b.count} ครั้ง ({pct}%)
+                            </span>
+                          </div>
+                          <div className="w-full h-2 rounded-full bg-emerald-50 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-emerald-500"
+                              style={{ width: `${Math.max(4, pct)}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Recent Visitors Table */}
+            <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-soft border border-sky-100 space-y-3">
+              <div>
+                <h3 className="font-display font-bold text-base sm:text-lg text-ink">
+                  🕒 ประวัติการเข้าชมล่าสุด (30 รายการล่าสุด • ไม่ระบุตัวตน)
+                </h3>
+                <p className="text-xs text-ink-muted">
+                  บันทึกวันที่ เวลา (ประเทศไทย) อุปกรณ์ และเบราว์เซอร์ของผู้เข้าชม
+                </p>
+              </div>
+              {dashboard.recentVisitors.length === 0 ? (
+                <p className="text-xs text-ink-muted py-6 text-center">ยังไม่มีประวัติการเข้าชม</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-sky-100 bg-sky-50/70 text-sky-900 font-display">
+                        <th className="py-2.5 px-3 rounded-tl-xl">วันที่</th>
+                        <th className="py-2.5 px-3">เวลา (TH)</th>
+                        <th className="py-2.5 px-3">เส้นทางหน้าเว็บ</th>
+                        <th className="py-2.5 px-3">อุปกรณ์</th>
+                        <th className="py-2.5 px-3 rounded-tr-xl">เบราว์เซอร์</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {dashboard.recentVisitors.map((v, idx) => (
+                        <tr key={`${v.dateKey}_${v.timeTh}_${idx}`} className="hover:bg-sky-50/40">
+                          <td className="py-2 px-3 font-semibold text-ink">{v.dateKey}</td>
+                          <td className="py-2 px-3 text-ink-muted">{v.timeTh}</td>
+                          <td className="py-2 px-3 font-mono text-[11px] text-sky-800">{v.pagePath}</td>
+                          <td className="py-2 px-3">{v.deviceType}</td>
+                          <td className="py-2 px-3 text-ink-muted">{v.browserType}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+      </main>
+
+      {/* Confirmation Dialog before updating existing Google Sheets contents */}
+      {confirmSheetsSyncOpen && (
+        <div className="fixed inset-0 z-50 bg-ink/45 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-soft border border-emerald-200 space-y-4">
+            <h3 className="font-display font-bold text-lg text-ink">
+              ยืนยันการอัปเดตสถิติเข้า Google Sheets?
+            </h3>
+            <p className="text-xs text-ink-muted leading-relaxed">
+              ระบบจะอัปเดตสถิติผู้ใช้งานจริงทั้งหมด ({recentEvents.length.toLocaleString()} รายการ — ไม่ระบุตัวบุคคล)
+              ลงในไฟล์{' '}
+              <strong>{savedConfig?.spreadsheetTitle || 'Buddy Heal Jai — Analytics Stats (5 Sheets)'}</strong>{' '}
+              ครบทั้ง 5 ชีต (Daily_Summary, Visitor_Stats, User_Stats, Activity_Stats, Game_Stats) โดยเขียนทับข้อมูลเดิมในชีตให้เป็นค่าล่าสุด
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmSheetsSyncOpen(false)}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-ink font-display font-semibold text-xs"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={sheetsActionBusy}
+                onClick={() => void executeUpdateExistingGoogleSheet()}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-bold text-xs disabled:opacity-60"
+              >
+                {sheetsActionBusy ? 'กำลังอัปเดต...' : 'ยืนยันอัปเดตเข้า Google Sheets'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
